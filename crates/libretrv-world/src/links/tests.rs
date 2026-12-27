@@ -1076,7 +1076,8 @@ fn one_looks_through_an_open_door() {
     assert_eq!(told(&events, ALICE, bob), ["there", "crosses"]);
 
     // A pane broken and laid again sends her nothing anew; with it gone she looks in for two
-    // seconds more.
+    // seconds more, but nobody who comes only now.
+    rig.go(BOB, away);
     rig.go(ALICE, rig.before_home());
     let events = rig.wait(200);
     assert_eq!(looks(&events, ALICE), [vec![lot]]);
@@ -1086,7 +1087,10 @@ fn one_looks_through_an_open_door() {
         assert_eq!(is_open(rig.states(1)[0]), lays);
         assert!(looks(&events, ALICE).is_empty());
     }
-    rig.wait(1_600);
+    rig.go(BOB, rig.before_home());
+    let events = rig.wait(200);
+    assert!(looks(&events, BOB).iter().all(Vec::is_empty));
+    rig.wait(1_400);
     assert_eq!(rig.instance().player_state(ALICE).unwrap().looks.len(), 1);
     let events = rig.wait(400);
     assert_eq!(looks(&events, ALICE), [Vec::<[i32; 2]>::new()]);
