@@ -559,7 +559,8 @@ pub(crate) struct Arrival {
 /// The result of an accepted block edit.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EditApplied {
-    /// The change, or `None` when the position already held the block.
+    /// The change, or `None` when the position already held the block: also where that was a portal
+    /// pane that was turned.
     pub change: Option<BlockChange>,
     /// Where the edit is recorded.
     pub target: EditTarget,
@@ -2305,10 +2306,22 @@ impl Instance {
         }
         let target = permit.target();
         if current == block {
+            // Of all the blocks laid onto their like a pane alone does something: it turns the one
+            // that lies, where that faces across.
+            let turned = cause == EditCause::Place
+                && matches!(target, EditTarget::Cornerstone(_))
+                && self.faces_across(block, word, before)
+                && self.write_word(&permit, word);
+            let events = if turned {
+                debug!(world = %self.world.id, session = %session, %pos, "a pane turned");
+                self.tell_changes(vec![BlockChange { pos, block }], Some(session))
+            } else {
+                Vec::new()
+            };
             return Ok(EditApplied {
                 change: None,
                 target,
-                events: Vec::new(),
+                events,
             });
         }
         let lot = (self.plots.at(pos)).and_then(|plot| plot.cornerstone.as_ref());
@@ -2352,6 +2365,29 @@ impl Instance {
             target,
             events,
         })
+    }
+
+    /// Whether `block`, laid with the data word `word`, is a portal pane that faces across the way the
+    /// cell `lies` does.
+    fn faces_across(&self, block: Block, word: Option<u32>, lies: Option<Cell>) -> bool {
+        let laid = block_cell(&self.content.blocks, block);
+        let laid = laid.map(|own| Cell {
+            data: word.unwrap_or(own.data),
+            ..own
+        });
+        let way = |cell: Cell| libretrv_content::portals::turn(cell) & 1;
+        self.content.blocks.is_pane(block)
+            && lies
+                .zip(laid)
+                .is_some_and(|(lies, laid)| way(lies) != way(laid))
+    }
+
+    /// Whether `block` is a portal pane and one lies at `pos`: laying it there costs nothing, and
+    /// turns the one that lies or does nothing.
+    #[must_use]
+    pub fn lies_on_pane(&self, pos: BlockPos, block: Block) -> bool {
+        let blocks = &self.content.blocks;
+        blocks.is_pane(block) && blocks.is_pane(self.block_at(pos))
     }
 
     /// The block and data word a mimic `block` placed at `pos` becomes

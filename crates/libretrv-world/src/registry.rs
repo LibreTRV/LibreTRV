@@ -3868,6 +3868,11 @@ impl Registry {
         item: &str,
         word: Option<u32>,
     ) -> Result<EditApplied, WorldError> {
+        // A pane laid onto a pane is no pane more.
+        let instance = self.located_mut(session)?;
+        if instance.lies_on_pane(pos, block) {
+            return instance.edit_worded(session, pos, block, word, EditCause::Place);
+        }
         let at = self.held_slot(session, pos, item)?;
         let seed = (self.content.plants.item(item)).filter(|plant| plant.kind == SPROUT_KIND);
         let mut applied = match seed.map(|seed| seed.refusals) {

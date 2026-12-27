@@ -7372,19 +7372,33 @@ impl WorldHost {
                 tool,
             } => {
                 let block = build::item_block(&self.registry.content().blocks, &item);
+                // A pane laid onto one that lies turns it, for nothing.
+                let on_pane = |cell: &[i32; 3]| {
+                    let instance = self.registry.instance(world);
+                    block.zip(instance).is_some_and(|(block, instance)| {
+                        instance.lies_on_pane(build::block_pos(*cell), Block::Palette(block))
+                    })
+                };
                 // A drag's line, refused whole past its cap (crate::world::build); the editor
                 // placed the line up to the tool's own cap.
                 let cells = match to {
                     None => Some(vec![pos]),
-                    Some(to) => build::line_cells(pos, to, self.line_cap(session, &item, block)),
+                    Some(to) => {
+                        let cap = self.line_cap(session, &item, block);
+                        let cells = build::line_cells(pos, to, build::MAX_LINE);
+                        cells.filter(|cells| {
+                            cells.iter().filter(|cell| !on_pane(cell)).count() <= cap
+                        })
+                    }
                 };
                 let shown = cells.clone().unwrap_or_else(|| {
                     to.and_then(|to| build::line_cells(pos, to, build::MAX_LINE))
                         .unwrap_or_else(|| vec![pos])
                 });
                 let placeable = |cell: &[i32; 3]| {
-                    let free = (self.registry.instance(world))
-                        .is_some_and(|instance| instance.replaceable(build::block_pos(*cell)));
+                    let free = on_pane(cell)
+                        || (self.registry.instance(world))
+                            .is_some_and(|instance| instance.replaceable(build::block_pos(*cell)));
                     let allowed =
                         to.is_none() || self.registry.may_place(session, build::block_pos(*cell));
                     let ruled = self.placement_refused(session, &item, *cell).is_none();

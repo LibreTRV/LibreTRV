@@ -647,3 +647,55 @@ fn an_admin_has_a_puppet_go_through() {
     let there = l.place(5).map(|v| v.floor() as i32);
     assert_eq!(libretrv_world::column_origin(there[0], there[2]), lot);
 }
+
+/// Panes laid onto panes turn them, for nothing: of a dragged line only what was empty costs any,
+/// everybody sees the new faces, and laid the same way once more nothing happens. A stranger turns
+/// none.
+#[test]
+fn a_pane_is_turned_where_it_lies() {
+    let mut l = Linked::new();
+    let home = [ORIGIN[0] as f32 + 7.0, FLOOR as f32, ORIGIN[1] as f32 + 9.5];
+    l.f.moved(ALICE, home);
+    l.lay(ORIGIN, FLOOR);
+    let held = l.held();
+    let [x, z] = [ORIGIN[0] + 6, ORIGIN[1] + 6];
+    let drag = |l: &mut Linked, who, turn| {
+        let request = BuildRequest::Place {
+            pos: [x, FLOOR, z],
+            item: bytes::Bytes::from_static(PANE_ITEM.as_bytes()),
+            to: Some([x + 2, FLOOR, z]),
+            tool: build::tool_bits(0, turn),
+        };
+        for session in [ALICE, BOB] {
+            drain_frames(l.f.maps.get_mut(&session).unwrap());
+        }
+        l.f.host
+            .build(&mut l.f.store, SessionId(who), request, l.now);
+    };
+    let seen = |l: &mut Linked, who| -> Vec<([i32; 3], u32)> {
+        let cells = changed(&mut l.f, who).into_iter();
+        let mut cells: Vec<_> = cells.map(|(at, cell)| (at, cell.data >> 27 & 3)).collect();
+        cells.sort_unstable();
+        cells
+    };
+    let row = |turn| [0, 1, 2].map(|along| ([x + along, FLOOR, z], turn));
+    drag(&mut l, ALICE, 1);
+    assert_eq!(seen(&mut l, BOB), row(1));
+    assert_eq!(seen(&mut l, ALICE), row(1));
+    assert_eq!(l.held(), held - 1, "for the third cell alone");
+    // The other way about is the same way through.
+    drag(&mut l, ALICE, 3);
+    assert_eq!((seen(&mut l, BOB), l.held()), (vec![], held - 1));
+    drag(&mut l, ALICE, 0);
+    assert_eq!((seen(&mut l, BOB), l.held()), (row(0).to_vec(), held - 1));
+
+    let bob = l.f.account("Bob");
+    let panes = [ItemStack::new(PANE_ITEM, 5)];
+    (l.f.host)
+        .grant_items(&mut l.f.store, Actor::server(), "test", bob, &panes, "test")
+        .unwrap();
+    drag(&mut l, BOB, 1);
+    assert_eq!(seen(&mut l, ALICE), []);
+    let bag = l.f.host.registry.inventory(SessionId(BOB)).unwrap();
+    assert_eq!(bag.count_of(PANE_ITEM), 5);
+}

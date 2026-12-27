@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use libretrv_content::portals::PANE;
+use libretrv_content::portals::{PANE, PANE_ITEM};
 use libretrv_doors::shapes::Panes;
 use libretrv_doors::{Axis, Opening};
 use libretrv_store::{Aabb, AccountId, Actor, Store, WorldId, WorldKind};
@@ -386,6 +386,15 @@ enum Step {
         slot: usize,
         nth: usize,
     },
+    /// `who` lays a pane turned so, as the world sees it, onto the `nth` that lies in `of`'s build of
+    /// `slot`.
+    Turn {
+        who: usize,
+        of: usize,
+        slot: usize,
+        nth: usize,
+        turns: u8,
+    },
     Walk {
         who: usize,
         to: Goal,
@@ -442,7 +451,7 @@ struct Row {
 }
 
 /// What a row is there for: one in which it never came about proves nothing.
-const TOLD: [&str; 26] = [
+const TOLD: [&str; 27] = [
     "an owner leaves with pockets standing",
     "a slot that was a pocket stands in the other world next",
     "a pocket's save fails",
@@ -469,6 +478,7 @@ const TOLD: [&str; 26] = [
     "somebody goes on looking through a door",
     "somebody is shown in a moment what is behind a door",
     "somebody looks on through a door that closed",
+    "a pane is turned where it lies, for nothing",
 ];
 
 /// Three registries over one database, each with a connection of its own: two that hold a world
@@ -512,7 +522,7 @@ impl Row {
             entry.raw = [Some(2), Some(0), Some(value)];
         }
         let pane = libretrv_content::tables::PlaceableItem {
-            path: libretrv_content::portals::PANE_ITEM.into(),
+            path: PANE_ITEM.into(),
             material: PANE,
             places: None,
             record: Vec::new(),
@@ -521,7 +531,13 @@ impl Row {
         let blocks = BlockCatalog::from_palette(&palette).unwrap();
         let blocks = blocks.with_items(&items).unwrap();
         let classes = ClassCatalog::from_classes(&[class("knight")]).unwrap();
-        let mut content = WorldContent::new(blocks, classes);
+        let pane = libretrv_content::tables::ItemDef {
+            category: "Blocks".into(),
+            stackable: true,
+            ..libretrv_content::tables::ItemDef::new(PANE_ITEM)
+        };
+        let items = libretrv_content::tables::ItemCatalog::from_items(vec![pane]);
+        let mut content = WorldContent::new(blocks, classes).with_items(items);
         content.linked_slots = true;
         let content = Arc::new(content);
         let (mut stores, threads, worlds) = threads(&path, &content);
@@ -634,7 +650,7 @@ impl Row {
             let step = if away[who] && dice.below(2) == 0 {
                 8
             } else {
-                dice.below(24)
+                dice.below(27)
             };
             return match step {
                 0..7 => Step::Lay {
@@ -668,6 +684,13 @@ impl Row {
                     beside: dice.below(5) == 0,
                 },
                 17 => Step::Twin { who, slot: any },
+                24..27 => Step::Turn {
+                    who,
+                    of,
+                    slot: if of == who { slot } else { its },
+                    nth: dice.below(8),
+                    turns,
+                },
                 _ => Step::Wait {
                     seconds: [0, 31, 310, 310][dice.below(4)],
                     works: dice.below(2) == 0,
@@ -1061,6 +1084,21 @@ impl Row {
                     self.edit(who, (who, slot), at, (Block::Air, 0));
                 }
             }
+            Step::Turn {
+                who,
+                of,
+                slot,
+                nth,
+                turns,
+            } => {
+                let pane = self.pane();
+                let build = self.owners[of].slots[slot].build();
+                let panes = build.cells.iter().filter(|(_, (block, _))| *block == pane);
+                let cells: Vec<At> = panes.map(|(at, _)| *at).collect();
+                if let Some(&at) = cells.get(nth % cells.len().max(1)) {
+                    self.edit(who, (of, slot), at, (pane, turns));
+                }
+            }
             Step::Walk { who, to } => self.walk(who, to),
             Step::Cross { who, nth, beside } => self.cross(who, nth, beside),
             Step::Twin { who, slot } => self.twin(who, slot, now),
@@ -1104,7 +1142,9 @@ impl Row {
             {
                 self.tells("a pane is turned the other way in its cell");
             }
-            if lies.is_some() {
+            // One that lies across is turned where it lies, now and then; any other goes first.
+            let turns = lies.zip(wanted).is_some_and(|(a, b)| a % 2 != b % 2);
+            if lies.is_some() && !(turns && n % 2 == 0) {
                 self.edit(who, (who, slot), at, air);
             }
             if let Some(turns) = wanted {
@@ -1853,11 +1893,20 @@ impl Row {
         let own = crate::columns::block_cell(blocks, block);
         let word = own.filter(|_| turns > 0 && !block.is_air());
         let word = word.map(|cell| cell.data | u32::from(turns) << 27);
-        let instance = self.threads[world]
-            .instance_mut(self.worlds[world])
-            .unwrap();
-        let pos = Self::cell(&spec, at);
-        let edited = instance.edit_worded(session, pos, block, word, EditCause::Place);
+        let (pos, is_pane) = (Self::cell(&spec, at), block == self.pane());
+        let held = self.stocked(who);
+        let edited = if is_pane {
+            self.threads[world].place_held_block(session, pos, block, PANE_ITEM, word)
+        } else {
+            let instance = self.threads[world].instance_mut(self.worlds[world]);
+            instance
+                .unwrap()
+                .edit_worded(session, pos, block, word, EditCause::Place)
+        };
+        // Bag and build together hold as many panes as before, whatever came of it.
+        let laid = edited.as_ref().is_ok_and(|edited| edited.change.is_some());
+        let now_held = self.threads[world].held_count(session, PANE_ITEM);
+        assert_eq!(now_held + u64::from(is_pane && laid), held);
         if of != who {
             assert!(edited.is_err(), "a stranger built");
             return;
@@ -1870,18 +1919,35 @@ impl Row {
         let taken = !block.is_air() && build.things.contains_key(&at);
         assert_eq!(edited.is_ok(), !taken, "{:?}", edited.err());
         let same = build.block(at) == block;
-        if taken || same {
-            assert!(edited.is_err() || edited.unwrap().change.is_none());
-            return;
-        }
         let turns = if block.is_air() {
             0
         } else {
             (turns + 4 - spec.facing) % 4
         };
+        let across = is_pane && same && build.cells[&at].1 % 2 != turns % 2;
+        if taken || same {
+            assert!(edited.is_err() || edited.unwrap().change.is_none());
+        }
+        if across && !taken {
+            self.tells("a pane is turned where it lies, for nothing");
+        } else if taken || same {
+            return;
+        }
         let build = self.builds(who, slot);
         build.cells.insert(at, (block, turns));
         build.plants.remove(&at);
+    }
+
+    /// How many panes `who`, who is in a world, has in its bag, some always.
+    fn stocked(&mut self, who: usize) -> u64 {
+        let owner = &self.owners[who];
+        let world = owner.world.unwrap();
+        let registry = &mut self.threads[world];
+        if registry.held_count(owner.session, PANE_ITEM) == 0 {
+            let panes = [crate::ItemStack::new(PANE_ITEM, 200)];
+            (registry.grant_items(&mut self.stores[world], owner.account, &panes, &[])).unwrap();
+        }
+        registry.held_count(owner.session, PANE_ITEM)
     }
 
     fn put(&mut self, who: usize, (of, slot): (usize, usize), at: At, (thing, turns): (usize, u8)) {

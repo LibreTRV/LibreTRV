@@ -326,11 +326,18 @@ fn exactly_two_of_a_shape_are_linked() {
         assert_eq!(rig.states(slot), [DoorState::Many]);
         assert_eq!(rig.doors(slot)[0].alike, [0, 1, 3]);
     }
-    // It goes again, and the pair is one again: not at once, so soon after the last change.
+    // It goes again, and the pair is one again.
     rig.turn(3, &door(one)[..2], false);
     rig.wait(40);
-    assert_eq!(rig.states(0), [DoorState::Many]);
+    assert!(is_open(rig.states(0)[0]));
+    // What changes so soon after that in a build that stands waits a moment.
+    rig.turn(0, &door(one)[..1], false);
+    rig.wait(40);
+    assert!(is_open(rig.states(0)[0]));
     rig.wait(160);
+    assert_eq!(rig.states(0), [DoorState::Waits]);
+    rig.lay(0, &door(one)[..1]);
+    rig.wait(200);
     assert!(is_open(rig.states(0)[0]));
 
     // Two in one slot lead to each other, in the home and in a pocket.
