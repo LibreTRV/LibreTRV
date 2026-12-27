@@ -290,7 +290,11 @@ impl Registry {
         let most = IN_TURN.max(owners.len().div_ceil(4));
         let (mut looks, mut reads) = (most, most);
         let hosts: BTreeSet<WorldId> = owners.iter().map(|(_, world)| *world).collect();
-        let mut worlds = BTreeSet::new();
+        // Who wasn't looked at the longest is first, or on a slow server, where all are due with
+        // every call, the last would never have their turn.
+        let mut owners = owners;
+        owners.sort_by_key(|(owner, _)| self.linked.get(owner).and_then(|linked| linked.seen));
+        let mut changed = BTreeSet::new();
         for (owner, world) in owners {
             let mut linked = self.linked.remove(&owner).unwrap_or_default();
             let due = looks > 0 && since(linked.seen);
@@ -320,15 +324,17 @@ impl Registry {
                 let left = (&mut stands, &mut takes);
                 let (told, moved) = self.tend_owner(store, &turn, &mut linked, left);
                 events.extend(told);
-                if stale || moved || all_look {
-                    worlds.insert(world);
+                if stale || moved {
+                    changed.insert(world);
                 }
             }
             self.linked.insert(owner, linked);
         }
+        // What somebody sees hangs on where it is and on which doors are open, not on whose turn
+        // it was above.
         for world in hosts {
             if let Some(instance) = self.instance_mut(world)
-                && (worlds.contains(&world) || instance.looks_wait())
+                && (all_look || changed.contains(&world) || instance.looks_wait())
             {
                 events.extend(instance.look_through(now));
             }

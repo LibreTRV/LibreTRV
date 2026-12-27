@@ -22,6 +22,8 @@ const BOB: SessionId = SessionId(2);
 /// Bob's own cornerstone, out of sight of Alice's.
 const FAR: [i32; 2] = [1024, 1024];
 const HOME: [i32; 2] = [512, 512];
+/// Plots for more owners than a call looks at.
+const CROWD: i32 = 36;
 /// The lot's floor in its own frame.
 const FLOOR: i32 = crate::BAND_BELOW;
 
@@ -90,7 +92,8 @@ impl Rig {
         };
         // Each beside the first faces a quarter further.
         let row = (0..4).map(|n| plot([HOME[0] + 32 * n, HOME[1]], (facing + n as u8) % 4));
-        flat.hub.config.plots = row.chain([plot(FAR, facing)]).collect();
+        let crowd = (0..CROWD).map(|n| plot([-1024 + 32 * (n % 8), 32 * (n / 8)], facing));
+        flat.hub.config.plots = row.chain([plot(FAR, facing)]).chain(crowd).collect();
         let mut registry = registry(content, flat);
         let world = registry.ensure_hub(&mut store).unwrap();
         let [alice, bob] = [1, 2].map(|session| account(&mut store, session));
@@ -1049,6 +1052,111 @@ fn violet_glass_off_a_file_links_nothing() {
         .unwrap();
     rig.settle();
     assert_eq!(rig.states(0), [DoorState::Waits]);
+}
+
+/// The pockets `who` is told it looks into while `ticks` ticks of trvd pass, one list after the other.
+fn told_looks(rig: &mut Rig, who: SessionId, ticks: usize) -> Vec<Vec<[i32; 2]>> {
+    let tick = |_| {
+        let events = rig.wait(40);
+        // A home rises with the world's ticks.
+        rig.registry.tick(rig.now);
+        events
+    };
+    let events: Vec<Outgoing> = (0..ticks).flat_map(tick).collect();
+    let to = events.into_iter().filter(|out| out.to == who);
+    let looks = to.filter_map(|out| match out.event {
+        WorldEvent::LooksInto { lots } => Some(lots),
+        _ => None,
+    });
+    looks.collect()
+}
+
+/// Whenever between two looks at everybody an owner claims, and whenever somebody walks up to a door
+/// that has long been open: a moment later they are shown what is behind it, by nothing but time.
+#[test]
+fn whoever_comes_whenever_is_shown_what_is_behind() {
+    let cells = door([4, FLOOR, 4]);
+    let away = Position::new(0.0, crate::provisional::FLAT_SURFACE_Y as f32 + 1.0, 0.0);
+    for ms in [0, 1, 40, 77, 80, 120, 160, 199, 200, 240] {
+        let mut rig = Rig::new();
+        rig.lay(0, &cells);
+        rig.lay(1, &cells);
+        rig.go(BOB, away);
+        rig.registry.leave(&mut rig.store, ALICE).unwrap();
+        rig.settle();
+        rig.now += Duration::from_millis(ms);
+        let alice = rig.alice;
+        rig.join(ALICE, alice, true);
+        rig.go(ALICE, rig.before_home());
+        let home = rig
+            .instance()
+            .plots
+            .iter()
+            .find(|plot| plot.spec.origin == HOME);
+        let home = home.unwrap().id;
+        (rig.registry)
+            .claim_plot(&mut rig.store, ALICE, home, rig.now)
+            .unwrap();
+        // It rises for some seconds.
+        let shown = told_looks(&mut rig, ALICE, 300);
+        assert!(
+            shown.last().is_some_and(|lots| lots.len() == 1),
+            "{ms}: {shown:?}"
+        );
+
+        rig.now += Duration::from_millis(60_000 + ms);
+        rig.wait(0);
+        rig.now += Duration::from_millis(ms);
+        rig.go(BOB, rig.before_home());
+        let shown = told_looks(&mut rig, BOB, 6);
+        assert!(
+            shown.last().is_some_and(|lots| lots.len() == 1),
+            "{ms}: {shown:?}"
+        );
+        // And away again: shown no more.
+        rig.now += Duration::from_millis(ms);
+        rig.go(BOB, away);
+        let shown = told_looks(&mut rig, BOB, 6);
+        assert_eq!(shown.last(), Some(&vec![]), "{ms}");
+    }
+}
+
+/// Every owner of a full world has its turn, also where the calls come so seldom that all of them are
+/// due each time.
+#[test]
+fn every_owner_has_its_turn() {
+    let mut rig = Rig::new();
+    let plots: Vec<_> = rig
+        .instance()
+        .plots()
+        .filter(|plot| plot.spec.origin[0] < 0)
+        .collect();
+    let owners: Vec<AccountId> = (10..)
+        .zip(&plots)
+        .map(|(session, plot)| {
+            let owner = account(&mut rig.store, session);
+            rig.join(SessionId(session), owner, false);
+            (rig.registry)
+                .claim_plot(&mut rig.store, SessionId(session), plot.id, rig.now)
+                .unwrap();
+            owner
+        })
+        .collect();
+    assert_eq!(owners.len(), CROWD as usize);
+    for ms in [40, 250, 1_000] {
+        // A second, and for the slow ones as many calls as it takes to have all of them once.
+        for _ in 0..(1_000 / ms).max(5) {
+            rig.wait(ms);
+        }
+        let longest = owners
+            .iter()
+            .map(|owner| rig.now - rig.registry.linked[owner].seen.unwrap());
+        let longest = longest.max().unwrap();
+        assert!(
+            longest <= Duration::from_millis(5 * ms.max(80)),
+            "{ms}: {longest:?}"
+        );
+    }
 }
 
 /// Who comes before the doors to several builds full of things is shown them one after the other,
