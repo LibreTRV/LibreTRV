@@ -4,12 +4,13 @@
 use std::collections::BTreeMap;
 
 use libretrv_content::tables::{
-    Appearance, DECAY_COMPONENT, FISH_CATCH_COMPONENT, ItemCatalog, ItemDef, RELIQUARY_COMPONENT,
-    UPGRADABLE_COMPONENT,
+    Appearance, DECAY_COMPONENT, FISH_CATCH_COMPONENT, ItemCatalog, ItemDef, PLACEMENT_COMPONENT,
+    RELIQUARY_COMPONENT, UPGRADABLE_COMPONENT,
 };
 use libretrv_entity::{Body, BuildError, Delta, EmbeddedEntity, Obj, UpdateBuilder, Val};
 use libretrv_store::Wallet;
 use libretrv_world::EntityId;
+use libretrv_world::custom_items::CustomItems;
 use libretrv_world::deconstruct::{DeconstructRecord, RecordChange};
 use libretrv_world::inventory::{
     CLASS_COUNT, Container, ContainerKind, DecayStatus, GEM_SLOTS, GearData, GemData,
@@ -136,7 +137,11 @@ pub(crate) fn item_overrides(
         identity.set(TRADABLE, Val::Bool(flag))?;
     }
     match data {
-        ItemData::Plain => Ok(vec![(0x62, identity.encode())]),
+        ItemData::Plain => {
+            let mut out = vec![(0x62, identity.encode())];
+            out.extend(def.map(placement_override).transpose()?.flatten());
+            Ok(out)
+        }
         ItemData::Gear(gear) => {
             let tag = def.and_then(|def| libretrv_world::gear::server_tag(def, data));
             gear_overrides(gear, identity, tag)
@@ -179,6 +184,26 @@ pub(crate) fn item_overrides(
             ])
         }
     }
+}
+
+/// 0x64 of an item of `def` that places another block than the game's prefab says
+/// ([`ItemDef::places_instead`]), `None` for any other: section 1 field 0, the block's type,
+/// value, nothing it carries and its flags, which a client lays by itself before the server
+/// answers (`FUN_14077f260`), and field 4, where it may be laid.
+fn placement_override(def: &ItemDef) -> Result<Option<(u64, Vec<u8>)>, BuildError> {
+    let Some(block) = def.places_instead else {
+        return Ok(None);
+    };
+    let mut placement = Delta::new(PLACEMENT_COMPONENT)?;
+    let material = Obj::new()
+        .with(0, Val::Int(block.block_type))
+        .with(1, Val::Int(block.value))
+        .with(2, Val::Obj(Obj::new()))
+        .with(3, Val::Int(block.flags));
+    placement
+        .set_in(1, 0, Val::Obj(material))?
+        .set_in(1, 4, Val::Int(def.placement_rules))?;
+    Ok(Some((PLACEMENT_COMPONENT, placement.encode())))
 }
 
 /// The item of `def` that goes whole ([`goes_whole`]) under `id` with `data` and its player's
@@ -275,10 +300,9 @@ pub(crate) fn whole_item(
 
 /// The `WORLD_LOCALIZED_NOTICE`s that give LibreTRV's own items their names and descriptions on
 /// the client, one per locale and key of their prefabs' own keys in `items`
-/// (`libretrv_world::custom_items`), sent at every world entry ahead of the own line.
+/// (`custom`), sent at every world entry ahead of the own line.
 #[must_use]
-pub fn custom_item_notices(items: &ItemCatalog) -> Vec<RawMessage> {
-    let custom = libretrv_world::custom_items::CustomItems::builtin();
+pub fn custom_item_notices(items: &ItemCatalog, custom: &CustomItems) -> Vec<RawMessage> {
     let notice = |(locale, key, text)| localized_notice(locale, key, text);
     custom.notices(items).map(notice).collect()
 }
@@ -1674,7 +1698,7 @@ mod tests {
             ..ItemDef::new("item/lootbox/holiday/sunfest_boss_2019")
         };
         let items = ItemCatalog::from_items(vec![crate_def]);
-        let notices: Vec<_> = custom_item_notices(&items)
+        let notices: Vec<_> = custom_item_notices(&items, CustomItems::of(false))
             .iter()
             .map(|raw| super::super::wire::WorldLocalizedNotice::from_raw(raw).unwrap())
             .collect();
@@ -1695,6 +1719,29 @@ mod tests {
         let (_, identity) = overrides.iter().find(|(wire, _)| *wire == 0x62).unwrap();
         let identity = ComponentView::parse_delta(0x62, identity).unwrap();
         assert_eq!((identity.get(0, 1), identity.get(0, 5)), (None, None));
+    }
+
+    /// A client of the game is told with each pane that it lays violet glass, and where; an item
+    /// that places what its prefab says carries nothing of it.
+    #[test]
+    fn a_pane_carries_what_it_places() {
+        use libretrv_content::portals::{PANE, PANE_ITEM};
+        let pane = ItemDef {
+            places_instead: Some(PANE),
+            placement_rules: 0x20,
+            ..ItemDef::new(PANE_ITEM)
+        };
+        let of = |def: &ItemDef| item_overrides(&ItemData::Plain, None, Some(def)).unwrap();
+        let wires = |def: &ItemDef| of(def).iter().map(|(wire, _)| *wire).collect::<Vec<_>>();
+        assert_eq!(wires(&pane), [0x62, 0x64]);
+        assert_eq!(wires(&ItemDef::new(PANE_ITEM)), [0x62]);
+        // {0: 18, 1: 0x7F4DFF, 2: {}, 3: 3} and rule 0x20, all zigzag, in the second section, as
+        // a glass block's own prefab has them.
+        let own = [
+            0x1E, 0x2E, 0x00, 0x24, 0x10, 0xFE, 0xB7, 0xFA, 0x07, 0xAE, 0x02, 0x1E, 0x30, 0x06,
+            0x1E, 0x40, 0x40, 0x1E,
+        ];
+        assert_eq!(of(&pane)[1].1, own);
     }
 
     #[test]

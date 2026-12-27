@@ -5,6 +5,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use libretrv_content::blueprint::Voxel;
+use libretrv_content::portals::is_pane_material;
 use libretrv_content::tables::{
     BlockPalette, PlaceableItems, PlacementMaterial, Plants, SPROUT_KIND,
 };
@@ -213,6 +214,8 @@ pub struct BlockCatalog {
     /// (ASCII-lowercased seed path, an outcome's place in its sprout row) to the block that
     /// outcome grows into ([`BlockCatalog::grown`]).
     grown: HashMap<(String, usize), BlockId>,
+    /// The portal pane ([`BlockCatalog::pane`]).
+    pane: Option<BlockId>,
     /// How many entries come from the palette (the rest are block items beyond it).
     palette_len: usize,
 }
@@ -327,6 +330,19 @@ impl BlockCatalog {
         self.bodies.get(&id)
     }
 
+    /// The portal pane, the block whose cell is one's ([`libretrv_content::portals::PANE`]);
+    /// `None` without linked cornerstone slots.
+    #[must_use]
+    pub fn pane(&self) -> Option<BlockId> {
+        self.pane
+    }
+
+    /// Whether `block` is a portal pane.
+    #[must_use]
+    pub fn is_pane(&self, block: Block) -> bool {
+        self.pane.is_some() && block.id() == self.pane
+    }
+
     /// Whether a block of `kind`'s cell may carry a block-entity body ([`BlockCatalog::body`]), so
     /// a column's cells need a look for one only where this holds.
     pub fn bodied(&self, kind: u16) -> bool {
@@ -357,7 +373,13 @@ impl BlockCatalog {
         let folded = key.path.to_ascii_lowercase();
         self.by_key.entry((folded.clone(), key.raw)).or_insert(id);
         self.by_path.entry(folded).or_default().push(id);
-        if let Some(material) = key.material().filter(|_| shaded) {
+        let material = key.material();
+        // Violet glass of a blueprint or a file is to become no pane.
+        let pane = material.is_some_and(|m| is_pane_material(m.block_type, m.value));
+        if pane {
+            self.pane.get_or_insert(id);
+        }
+        if let Some(material) = material.filter(|_| shaded && !pane) {
             self.by_type
                 .entry(material.block_type)
                 .or_default()
@@ -768,6 +790,34 @@ mod tests {
     fn pick(catalog: &BlockCatalog, material: PlacementMaterial) -> (u32, bool) {
         let found = catalog.nearest(material).expect("a block");
         (found.id.0, found.same_type)
+    }
+
+    /// Violet glass off a blueprint or a file is the nearest other glass, never a portal pane.
+    #[test]
+    fn nothing_becomes_a_pane() {
+        use libretrv_content::portals::{PANE, PANE_ITEM};
+        let plain = shades();
+        assert!(plain.pane().is_none() && !plain.is_pane(Block::Air));
+        let keys = plain.iter().map(|entry| entry.key.clone());
+        let pane = BlockKey::with_material(PANE_ITEM, PANE);
+        let catalog = BlockCatalog::from_keys(keys.chain([pane.clone()])).unwrap();
+        let id = catalog.item_block(PANE_ITEM).unwrap();
+        assert_eq!(catalog.pane(), Some(id));
+        assert!(catalog.is_pane(Block::Palette(id)) && !catalog.is_pane(Block::Air));
+        for kind in [18, 54, 56] {
+            let violet = PlacementMaterial {
+                block_type: kind,
+                ..PANE
+            };
+            assert_eq!(catalog.nearest(violet), plain.nearest(violet), "{kind}");
+        }
+        // What was laid is found again, and a Green Screen somebody kept is a pane now.
+        assert_eq!(catalog.find(&pane), Some(id));
+        let green = BlockKey {
+            raw: [Some(50), Some(0), Some(0x1_FE00)],
+            ..pane
+        };
+        assert_eq!(catalog.find(&green), Some(id));
     }
 
     #[test]

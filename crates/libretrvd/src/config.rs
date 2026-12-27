@@ -370,6 +370,11 @@ pub struct WorldConfig {
     /// default, ten years at most.
     #[serde(default = "default_world_idle_stop")]
     pub idle_stop: u64,
+    /// Whether players can link two of their cornerstone slots with Portal Panes
+    /// (`libretrv_world::links`, data/portals.yaml). Off by default: then there are no panes, and
+    /// nothing is told or read of them.
+    #[serde(default)]
+    pub linked_slots: bool,
     /// How many adventure worlds trvd keeps made and waiting for their next visitors
     /// (`crate::travel::ready`), so that nobody waits while one is made. It makes them in quiet
     /// moments, those of the places visited last first; each takes some 20 to 30 MB and sleeps.

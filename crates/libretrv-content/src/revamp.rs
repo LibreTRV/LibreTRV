@@ -18,9 +18,7 @@
 //! prefabs   {name: {copy: a prefab, set: {field: value}}}
 //! ```
 //!
-//! A field is `component.section.field`, then the place in a list or the field of an object, and on
-//! (`0xAE.0.3.12`). It must be one the copied prefab holds, and the value takes its wire type: a
-//! number with a decimal point is written as a float, one without as a whole number.
+//! A field is named and set as [`crate::edit`] says.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock};
@@ -29,8 +27,7 @@ use serde::Deserialize;
 use serde_norway::Value as Yaml;
 
 use crate::binfab::{self, Element, Field, Object, Value};
-use crate::varint::zigzag;
-use crate::{Error, Install};
+use crate::{Error, Install, edit};
 
 mod neonninja;
 
@@ -102,7 +99,8 @@ impl Revamp {
         }
         for (name, copied) in &read.prefabs {
             for (path, value) in &copied.set {
-                field_path(path).ok_or_else(|| bad(format!("{name}: no field path {path:?}")))?;
+                (edit::field_path(path).filter(|(component, ..)| component.is_some()))
+                    .ok_or_else(|| bad(format!("{name}: no field path {path:?}")))?;
                 let one = std::slice::from_ref(value);
                 for value in value.as_sequence().map_or(one, Vec::as_slice) {
                     let named = value.as_str().map_or(Ok(()), |value| read.names(value));
@@ -257,116 +255,11 @@ pub fn stand_in<'a>(revamps: &'a [Arc<Revamp>], path: &str) -> Option<&'a str> {
     revamps.iter().find_map(|revamp| revamp.stand_in(path))
 }
 
-/// A field of a prefab: its component, its section, and the fields and places from there.
-type FieldPath = (u64, usize, Vec<u64>);
-
-fn field_path(path: &str) -> Option<FieldPath> {
-    let mut parts = path.split('.');
-    let component = parts.next()?.strip_prefix("0x")?;
-    let component = u64::from_str_radix(component, 16).ok()?;
-    let section = parts.next()?.parse().ok()?;
-    let steps: Option<Vec<u64>> = parts.map(|part| part.parse().ok()).collect();
-    let steps = steps.filter(|steps| !steps.is_empty())?;
-    Some((component, section, steps))
-}
-
 impl Copied {
     /// The prefab made of the copied one's bytes `data`, or what does not fit.
     fn made(&self, data: &[u8]) -> Result<Vec<u8>, String> {
-        let mut entity = binfab::parse_entity(data)
-            .map_err(|failure| format!("{} is no entity: {failure}", self.copy))?
-            .into_owned();
-        for (path, value) in &self.set {
-            field_path(path)
-                .and_then(|path| set_field(&mut entity, path, value))
-                .ok_or_else(|| format!("{} holds no {path} that takes {value:?}", self.copy))?;
-        }
-        Ok(binfab::assemble_entity(&entity))
+        edit::apply(data, &self.set, &BTreeMap::new()).map_err(|why| format!("{} {why}", self.copy))
     }
-}
-
-/// Sets the field `path` of `entity` to `value`; `None` when it holds none that takes it.
-fn set_field(
-    entity: &mut binfab::Entity,
-    (component, section, steps): FieldPath,
-    value: &Yaml,
-) -> Option<()> {
-    let mut components = entity.components.iter_mut();
-    let (_, body) = components.find(|(kind, _)| *kind == component)?;
-    let held = body.clone();
-    let mut document = binfab::parse_sections(&held);
-    if !document.is_complete() {
-        return None;
-    }
-    let section = document.sections.get_mut(section)?;
-    set(field_in(section, &steps)?, value)?;
-    *body = binfab::encode_document(&document).into();
-    Some(())
-}
-
-/// The value `steps` lead to from the fields of `object`.
-fn field_in<'t, 'a>(object: &'t mut Object<'a>, steps: &[u64]) -> Option<&'t mut Value<'a>> {
-    let (number, rest) = steps.split_first()?;
-    let mut fields = object.fields.iter_mut();
-    let value = &mut fields.find(|field| field.number == *number)?.value;
-    if rest.is_empty() {
-        return Some(value);
-    }
-    let (place, further) = rest.split_first()?;
-    match value {
-        Value::Object(object) => field_in(object, rest),
-        Value::Vector { items, .. } | Value::FixedArray { items, .. } => {
-            let item = items.get_mut(usize::try_from(*place).ok()?)?;
-            if further.is_empty() {
-                return Some(item);
-            }
-            match item {
-                Value::Object(object) => field_in(object, further),
-                _ => None,
-            }
-        }
-        _ => None,
-    }
-}
-
-/// Puts `new` in `slot`, in its wire type; `None` when it has no form there.
-fn set<'a>(slot: &mut Value<'a>, new: &'a Yaml) -> Option<()> {
-    let int = || new.as_i64().or_else(|| new.as_bool().map(i64::from));
-    let float = || new.as_f64().filter(|_| new.is_f64());
-    match slot {
-        Value::Varint(held) => *held = zigzag(int()?),
-        Value::Uint(held) => *held = u64::try_from(int()?).ok()?,
-        Value::Fixed32(held) => {
-            *held = match float() {
-                Some(number) => (number as f32).to_bits(),
-                None => u32::from_le_bytes(i32::try_from(int()?).ok()?.to_le_bytes()),
-            }
-        }
-        Value::Fixed64(held) => {
-            *held = match float() {
-                Some(number) => number.to_bits(),
-                None => u64::from_le_bytes(int()?.to_le_bytes()),
-            }
-        }
-        Value::Bytes(held) => *held = new.as_str()?.as_bytes(),
-        Value::Vector { items, element, .. } => {
-            let made = new.as_sequence()?.iter().map(|new| {
-                let mut item = match element {
-                    Element::Scalar(0x0) => Value::Varint(0),
-                    Element::Scalar(0x2) => Value::Uint(0),
-                    Element::Scalar(0x4) => Value::Fixed32(0),
-                    Element::Scalar(0x6) => Value::Fixed64(0),
-                    Element::Scalar(0x8) => Value::Bytes(b""),
-                    _ => return None,
-                };
-                set(&mut item, new)?;
-                Some(item)
-            });
-            *items = made.collect::<Option<_>>()?;
-        }
-        _ => return None,
-    }
-    Some(())
 }
 
 /// A language file of `texts`, key and text ([`crate::tables::parse_language_file`]).

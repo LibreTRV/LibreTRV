@@ -29,6 +29,9 @@ pub struct CustomItem {
     pub prefab: String,
     /// A short name of the item for tables and logs.
     pub key: String,
+    /// Whether it is one only with linked cornerstone slots in use ([`crate::WorldContent::linked_slots`]).
+    #[serde(default)]
+    pub portals: bool,
     /// Whether it trades and lists, over the prefab's flag; `None` keeps the prefab's.
     #[serde(default)]
     pub tradable: Option<bool>,
@@ -60,11 +63,21 @@ impl CustomLootbox {
 }
 
 impl CustomItems {
-    /// The data file built into the binary.
+    /// Every item of the data file built into the binary.
     pub fn builtin() -> &'static Self {
         static BUILTIN: LazyLock<CustomItems> =
             LazyLock::new(|| CustomItems::parse(CUSTOM_ITEMS_YAML).expect("built-in custom items"));
         &BUILTIN
+    }
+
+    /// Those that are items of ours with linked cornerstone slots in use or not.
+    pub fn of(portals: bool) -> &'static Self {
+        static WITHOUT: LazyLock<CustomItems> = LazyLock::new(|| {
+            let items = CustomItems::builtin().items.iter();
+            let items = items.filter(|item| !item.portals).cloned().collect();
+            CustomItems { items }
+        });
+        if portals { Self::builtin() } else { &WITHOUT }
     }
 
     /// The data of the file's text.

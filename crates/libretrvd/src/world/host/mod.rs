@@ -11,6 +11,7 @@ use std::time::Instant;
 
 use libretrv_admin::results::{OutboxRow, ThinkPhases, WorldMetrics, WorldTraffic};
 use libretrv_codec::RawMessage;
+use libretrv_content::portals::Portals;
 use libretrv_content::tables::{
     BlockConverter, EffectMappings, HUB_PORTAL, ItemDef, Picker, PlacedPortal, Polymorph,
     PortalBook, UseKind, collection_type, prefab_key,
@@ -2484,6 +2485,8 @@ impl WorldHost {
         self.tell_titles(join.account, &titles);
         let revamps = self.revamps_known(&join.seat, &join.revamps);
         let seed = seed.with_revamps_known(revamps.len() == self.registry.content().revamps.len());
+        let portals = Portals::builtin().known_to(&join.revamps);
+        let seed = PlayerSeed { portals, ..seed };
         let revamped = !revamps.is_empty();
         let events = self.registry.join(store, join.world, join.session, seed)?;
         let (follower, events) =

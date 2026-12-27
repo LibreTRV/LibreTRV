@@ -78,6 +78,9 @@ pub enum Error {
     /// A class revamp's data file does not read, or does not fit the install.
     #[error("class revamp: {0}")]
     Revamp(String),
+    /// data/portals.yaml does not read, or does not fit the install.
+    #[error("portals: {0}")]
+    Portals(String),
     /// A glob pattern is invalid.
     #[error("invalid glob {pattern:?}: {source}")]
     Glob {

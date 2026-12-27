@@ -1,0 +1,34 @@
+# Linked cornerstone slots (`world.linked_slots`): what trvd and the clients that know portals
+# change of the game's own files, and the files of ours beside them. crates/libretrv-content/src/
+# portals.rs says how this file is read. With the setting off nothing here is in force.
+
+# Goes up when a client that knows the version before would show or do the wrong thing: such a
+# client says `portals:<version>` at its login.
+version: 1
+
+# Fields of the install's own prefabs, by the paths below prefabs/. `set` gives a field a value,
+# `add` puts values at the end of a list.
+change:
+  # The Portal Pane is the Green Screen, which nothing in the install gives any more: a block of
+  # glass (type 18, flags 3) in a violet no other item has and no blueprint of the game holds, so
+  # that its cell alone says what it is (`portals::PANE`). It is laid on cornerstones alone (0x20
+  # of the item's placement rules; the Green Screen's own rule lets it into club worlds as well).
+  placeable/block/gameplay/greenscreen:
+    set: {0x64.1.0.0: 18, 0x64.1.0.1: 0x7F4DFF, 0x64.1.0.3: 3, 0x64.1.4: 0x20}
+  # It is made where every glass block is, at the Cube Converter, which can stand on a cornerstone,
+  # and at the Portal Bench, which stands in club worlds alone.
+  placeable/crafting/colorchanger_interactive:
+    add: {0x7A.0.14.2.1: [recipe_libretrv_portal_pane]}
+  placeable/crafting/portals_interactive:
+    add: {0x7A.0.14.0.1: [recipe_libretrv_portal_pane]}
+
+# Files of ours, each a copy of one of the install's with fields set, by the paths below prefabs/.
+files:
+  # What any other violet glass takes, 1 Infinium Ore and 3 violet blocks for 3 of them, and known to
+  # everybody.
+  recipes/recipe_libretrv_portal_pane:
+    copy: recipes/recipe_block_glass_purple_05
+    set:
+      0.1.0.0: placeable/block/gameplay/greenscreen
+      0.16: placeable/block/gameplay/greenscreen
+      0.5: false

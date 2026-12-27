@@ -24,6 +24,7 @@ use crate::error::Error;
 use crate::granny::Library;
 use crate::hash::trv_hash;
 use crate::inflate;
+use crate::portals::Portals;
 use crate::reader::Reader;
 use crate::revamp::Revamp;
 use crate::varint::VarintError;
@@ -337,6 +338,7 @@ pub struct Install {
     models: Library,
     /// The class revamps whose files it offers ([`Install::with_revamps`]).
     revamps: Vec<Arc<Revamp>>,
+    portals: Option<Arc<Portals>>,
 }
 
 /// Entry ids by a text of theirs, ASCII case ignored: sorted by its hash, then by id, so that
@@ -373,7 +375,7 @@ impl Folded {
 /// How an archive's file holds its zlib stream ([`Install::layout`]).
 #[derive(Debug)]
 enum Layout {
-    /// Not a file: the bytes [`Install::with_revamps`] offers.
+    /// Not a file: the bytes [`Install::with_revamps`] or [`Install::with_portals`] offers.
     Offered(Bytes),
     /// Every block stored and none final, the stream exactly as long as the index implies: its
     /// files are read in place.
@@ -529,6 +531,7 @@ impl Install {
             inflated_bytes: AtomicU64::new(0),
             models: Library::default(),
             revamps: Vec::new(),
+            portals: None,
         })
     }
 
@@ -536,15 +539,51 @@ impl Install {
     /// them: their prefabs, made of its own, and their texts. Everything that reads an install
     /// finds them, but for [`crate::pack::write`], which leaves them out.
     pub fn with_revamps(mut self, revamps: &[Arc<Revamp>]) -> Result<Self, Error> {
-        let (mut data, mut files) = (Vec::new(), Vec::new());
+        let mut files = Vec::new();
         for revamp in revamps {
-            for (path, bytes) in revamp.files(&self)? {
-                if self.entry(&path).is_some() {
-                    return Err(Error::Revamp(format!("the install has its own {path}")));
-                }
-                files.push((path, data.len(), bytes.len(), trv_hash(&bytes)));
-                data.extend_from_slice(&bytes);
+            files.extend(revamp.files(&self)?);
+        }
+        self = self.offering(files, Error::Revamp)?;
+        self.revamps.extend(revamps.iter().cloned());
+        Ok(self)
+    }
+
+    /// This install with what linked cornerstone slots change of it ([`crate::portals`]): the files
+    /// they add, as [`Install::with_revamps`] those of a revamp, and in the place of its own the
+    /// prefabs they change a field of. No [`crate::pack::write`] takes it.
+    pub fn with_portals(mut self, portals: &Arc<Portals>) -> Result<Self, Error> {
+        let files = portals.files(&self)?;
+        let (replaced, bytes): (Vec<_>, Vec<_>) = files.changed.into_iter().unzip();
+        let gone = |entry: &Entry| {
+            replaced
+                .iter()
+                .any(|path| entry.path.eq_ignore_ascii_case(path))
+        };
+        let size: u64 = (self.entries.iter().filter(|entry| gone(entry)))
+            .map(|entry| u64::from(entry.size))
+            .sum();
+        self.entries.retain(|entry| !gone(entry));
+        self.entry_bytes -= size;
+        (self.by_path, self.duplicate_paths) = catalogue(&mut self.archives, &mut self.entries);
+        let changed = replaced.into_iter().zip(bytes);
+        self = self.offering(changed.chain(files.added).collect(), Error::Portals)?;
+        self.portals = Some(Arc::clone(portals));
+        Ok(self)
+    }
+
+    /// This install with `files`, path and bytes, as if it held them; `bad` for one it has.
+    fn offering(
+        mut self,
+        files: Vec<(String, Vec<u8>)>,
+        bad: fn(String) -> Error,
+    ) -> Result<Self, Error> {
+        let (mut data, mut held) = (Vec::new(), Vec::new());
+        for (path, bytes) in files {
+            if self.entry(&path).is_some() {
+                return Err(bad(format!("the install has its own {path}")));
             }
+            held.push((path, data.len(), bytes.len(), trv_hash(&bytes)));
+            data.extend_from_slice(&bytes);
         }
         let (id, size) = (self.archives.len(), data.len());
         self.archives.push(Archive {
@@ -553,10 +592,9 @@ impl Install {
             required_len: size as u64,
             entries: Vec::new(),
         });
-        let narrow = |n: usize| {
-            u32::try_from(n).map_err(|_| Error::Revamp("its files pass 4 GiB".to_owned()))
-        };
-        for (path, offset, size, hash) in files {
+        let narrow =
+            |n: usize| u32::try_from(n).map_err(|_| bad("its files pass 4 GiB".to_owned()));
+        for (path, offset, size, hash) in held {
             self.entries.push(Entry {
                 path: path.into_boxed_str(),
                 archive: id,
@@ -572,8 +610,12 @@ impl Install {
         let mut layouts = std::mem::take(&mut self.layouts).into_vec();
         layouts.push(OnceLock::from(Layout::Offered(Bytes::from(data))));
         self.layouts = layouts.into();
-        self.revamps.extend(revamps.iter().cloned());
         Ok(self)
+    }
+
+    /// What linked cornerstone slots change of it, when it was opened with them.
+    pub fn portals(&self) -> Option<&Arc<Portals>> {
+        self.portals.as_ref()
     }
 
     /// The class revamps whose files it offers.
@@ -581,7 +623,8 @@ impl Install {
         &self.revamps
     }
 
-    /// Whether `entry` is one of a revamp's, on no disk ([`Install::with_revamps`]).
+    /// Whether `entry` is a revamp's or the portals', on no disk ([`Install::with_revamps`],
+    /// [`Install::with_portals`]).
     pub fn is_offered(&self, entry: &Entry) -> bool {
         (self.layouts.get(entry.archive).and_then(OnceLock::get))
             .is_some_and(|layout| matches!(layout, Layout::Offered(_)))

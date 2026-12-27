@@ -48,6 +48,12 @@ world:
   # it stops and frees its thread and port. Its next visit within its lifetime brings it back as
   # it was (edits, cleared dungeons, fog). 0 keeps them loaded. Every empty world sleeps anyway.
   idle_stop: 10
+  # Whether players can link two of their cornerstone slots: the same flat shape of Portal Panes
+  # (made at the Cube Converter) laid in two slots becomes a doorway from one build into the other.
+  # OpenTRV shows it and walks through; to the original client a pane is glass. It changes one
+  # retired item, the Green Screen, for everybody. Turned off again, panes stay in the builds as
+  # Green Screens and are panes once more when it is back on.
+  linked_slots: false
   # How many adventure worlds trvd keeps made and waiting, so that the first to enter one does not
   # wait while it is made (0.1 to 0.5 s on a fast machine, a second or more on a small one). It
   # makes them while it takes less than half the machine, one at a time: the places visited last,

@@ -614,6 +614,9 @@ pub struct ItemDef {
     /// 0x64 section 1 field 4: where the item may be placed, the client's rule bits (build 457
     /// `FUN_14080cc40`; 0 for none).
     pub placement_rules: i64,
+    /// The block it places, where the game's own prefab says another ([`crate::portals`]): a
+    /// client of the game is told it with each item, and `placement_rules` with it. None as read.
+    pub places_instead: Option<super::PlacementMaterial>,
     /// 0x82: how it equips.
     pub equip: Option<Equip>,
     /// 0x100: gear's rolls and level.
@@ -758,6 +761,7 @@ impl ItemDef {
             blueprint: None,
             framework: None,
             placement_rules: 0,
+            places_instead: None,
             equip: None,
             gear: None,
             appearance: None,
@@ -1136,7 +1140,13 @@ impl ItemCatalog {
             else {
                 continue;
             };
-            items.extend(item_def(path, &data));
+            let changed = install
+                .portals()
+                .is_some_and(|portals| portals.changes(path));
+            items.extend(item_def(path, &data).map(|def| ItemDef {
+                places_instead: changed.then(|| super::placement_material(&data)).flatten(),
+                ..def
+            }));
         }
         Ok(Self::from_items(items))
     }

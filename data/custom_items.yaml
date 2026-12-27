@@ -29,6 +29,29 @@ items:
     lootbox:
       tables_of: item/lootbox/chaoschest
       karma: 10
+  # The Portal Pane, with linked cornerstone slots alone (`world.linked_slots`): the Green Screen,
+  # which nothing in the game gives any more. What it places is data/portals.yaml's.
+  - prefab: placeable/block/gameplay/greenscreen
+    key: portal_pane
+    portals: true
+    name:
+      en: Portal Pane
+      de: Portalscheibe
+      fr: Vitre de portail
+      es: Cristal de portal
+      pt-br: Vidro de portal
+      ru: Стекло портала
+      hu: Portálüveg
+      zh: 传送门玻璃
+    description:
+      en: Lay a flat, upright shape of these on your cornerstone, and the same shape in another of your slots. The two become a doorway from one build into the other. LibreTRV's own clients show it; to others it is a pane of glass.
+      de: Lege daraus eine flache, aufrechte Form auf deinen Eckstein und dieselbe Form in einen anderen deiner Plätze. Die beiden werden zu einem Durchgang von einem Bau in den anderen. LibreTRVs eigene Clients zeigen ihn, für andere ist es eine Glasscheibe.
+      fr: Formez-en une figure plate et verticale sur votre pierre angulaire, et la même dans un autre de vos emplacements. Les deux deviennent un passage d'une construction à l'autre. Les clients de LibreTRV le montrent ; pour les autres, c'est une vitre.
+      es: Forma con ellos una figura plana y vertical en tu piedra angular, y la misma en otra de tus ranuras. Las dos se convierten en un paso de una construcción a la otra. Los clientes de LibreTRV lo muestran; para los demás es un cristal.
+      pt-br: Monte com eles uma figura plana e em pé na sua pedra angular, e a mesma em outro dos seus espaços. As duas viram uma passagem de uma construção para a outra. Os clientes do LibreTRV a mostram; para os demais, é um vidro.
+      ru: Выложите из них плоскую вертикальную фигуру на своём краеугольном камне и такую же в другой своей ячейке. Обе станут проходом из одной постройки в другую. Его показывают клиенты LibreTRV, для остальных это стекло.
+      hu: Rakj ki belőle egy lapos, álló alakzatot a sarokkövedre, és ugyanazt egy másik helyeden is. A kettő átjáró lesz az egyik építményből a másikba. A LibreTRV saját kliensei mutatják; a többinek ez csak üveg.
+      zh: 在你的基石上用它拼出一个竖直的平面形状，再在另一个槽位里拼出同样的形状。两者会变成连接两座建筑的门。LibreTRV 自己的客户端会显示它，对其他客户端来说它只是玻璃。
   # The Dreadnought Mk IV: the retired Outlandish Walker Mecha, on the Mk I's 19-part mechquad set,
   # so the collection shows a mecha of the Mk I's shape (the closest route, since the client
   # draws the slot's own prefab). Its ride is a conveyance form (data/conveyance_forms.yaml).

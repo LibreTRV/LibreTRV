@@ -103,6 +103,10 @@ pub fn write(
         Err(error) if error.kind() == ErrorKind::NotFound => {}
         Err(error) => return Err(Error::io(out)(error)),
     }
+    if install.portals().is_some() {
+        let why = "a pack is made of the game's own files, some of which these have changed";
+        return Err(Error::Portals(why.to_owned()));
+    }
     let mut stats = PackStats::default();
     let mut dirs: BTreeMap<&str, Dir<'_>> = BTreeMap::new();
     for entry in install.iter().filter(|entry| !install.is_offered(entry)) {

@@ -337,16 +337,29 @@ pub struct RecipeBook {
 }
 
 impl RecipeBook {
-    /// Reads [`RECIPE_COLLECTION_PATH`] and every file of [`RECIPE_DIR`] ([`RecipeBook::parse`]).
+    /// Reads [`RECIPE_COLLECTION_PATH`] and every file of [`RECIPE_DIR`] ([`RecipeBook::parse`]),
+    /// and those LibreTRV offers beside them ([`Install::is_offered`]), which the collection
+    /// doesn't name and [`RecipeBook::defaults`] leaves out.
     pub fn load(install: &Install) -> Result<Self, Error> {
         let collection = install.read(RECIPE_COLLECTION_PATH)?;
-        let mut files = BTreeMap::new();
+        let (mut files, mut ours) = (BTreeMap::new(), Vec::new());
         for (entry, data) in install.scan(install.entries_in_dir(RECIPE_DIR)) {
             if let Some(name) = entry.name().strip_suffix(".binfab") {
-                files.insert(name.to_ascii_lowercase(), Recipe::parse(&data?));
+                let recipe = Recipe::parse(&data?);
+                if install.is_offered(entry) {
+                    let id = name.to_owned();
+                    ours.push(Recipe { id, ..recipe });
+                } else {
+                    files.insert(name.to_ascii_lowercase(), recipe);
+                }
             }
         }
-        Ok(Self::parse(&collection, files))
+        let mut book = Self::parse(&collection, files);
+        let ours = ours
+            .into_iter()
+            .map(|recipe| (recipe.id.to_ascii_lowercase(), recipe));
+        book.recipes.extend(ours);
+        Ok(book)
     }
 
     /// The registry of a recipe collection: each id it names, the first spelling kept, with the

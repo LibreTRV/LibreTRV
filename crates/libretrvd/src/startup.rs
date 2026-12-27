@@ -12,6 +12,7 @@ use libretrv_content::dungeon::{
     Kit, KitError, KitLimits, load_archive, load_kits, load_lairs, load_lone, load_named,
     load_piece_cells, load_poi, load_rooted,
 };
+use libretrv_content::portals::Portals;
 use libretrv_content::revamp::Revamp;
 use libretrv_content::tables::{FloorSets, RecipeBook};
 use libretrv_content::{BuildFingerprint, Install, blueprint};
@@ -472,6 +473,8 @@ pub struct SharedInstall<'a> {
     path: &'a Path,
     /// `classes.revamps`, whose files it offers beside its own ([`libretrv_content::revamp`]).
     revamps: Vec<Arc<Revamp>>,
+    /// `world.linked_slots`: whether it is read with a portal pane ([`libretrv_content::portals`]).
+    linked_slots: bool,
     opened: OnceLock<Result<Install, String>>,
 }
 
@@ -484,6 +487,7 @@ impl<'a> SharedInstall<'a> {
             revamps: (config.classes.revamps.iter())
                 .filter_map(|class| Revamp::of_class(class).cloned())
                 .collect(),
+            linked_slots: config.world.linked_slots,
             opened: OnceLock::new(),
         }
     }
@@ -495,6 +499,10 @@ impl<'a> SharedInstall<'a> {
             let install = install.and_then(|install| match &self.revamps[..] {
                 [] => Ok(install),
                 revamps => install.with_revamps(revamps),
+            });
+            let install = install.and_then(|install| match self.linked_slots {
+                true => install.with_portals(Portals::builtin()),
+                false => Ok(install),
             });
             install.map_err(|error| error.to_string())
         });

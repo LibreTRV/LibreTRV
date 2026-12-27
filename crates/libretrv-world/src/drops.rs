@@ -2,6 +2,7 @@
 //! to [`crate::Registry::drop_loot`] with the breaker or the killer as the owner.
 
 use libretrv_content::kiwi::Cell;
+use libretrv_content::portals::is_pane;
 
 use crate::adventure::underground::{GOLDEN_SOUL, SOMBER_SOUL};
 use crate::adventure::{ORE_KIND, ore_name};
@@ -231,12 +232,16 @@ pub fn piece(
 }
 
 /// The item a broken block whose cell is `cell` gives (the rule's steps 1 to 4): a
-/// palette block's of `blocks`, or a primal block's; `None` for none.
+/// palette block's of `blocks`, or a primal block's; `None` for none. A portal pane, which the
+/// palette lacks, gives itself.
 #[must_use]
 pub fn block_item(cell: Cell, blocks: &BlockCatalog) -> Option<&str> {
     let (kind, value) = (cell.kind, block_kinds::variant(cell.data));
     if cell.data & NO_ITEM_CELL_BIT != 0 || block_kinds::NO_ITEM.contains(&kind) {
         return None;
+    }
+    if let Some(pane) = blocks.pane().filter(|_| is_pane(cell)) {
+        return blocks.get(pane).map(|entry| entry.key.path.as_str());
     }
     let flags = i64::from(cell.data >> 24 & 0x7);
     let keys = [(flags, value), (0, value), (flags, 0), (0, 0)];
@@ -647,5 +652,23 @@ mod tests {
         assert_eq!(item(24, 0x2000_1638), None);
         assert_eq!(item(62, 0), None);
         assert_eq!(item(63, 0), None);
+    }
+
+    /// A portal pane, however it is turned, gives itself; where there are none, its cell is glass
+    /// like any other.
+    #[test]
+    fn a_pane_gives_itself() {
+        use libretrv_content::portals::{PANE, PANE_ITEM};
+        let plain = catalog();
+        let keys = plain.iter().map(|entry| entry.key.clone());
+        let pane = BlockKey::with_material(PANE_ITEM, PANE);
+        let blocks = BlockCatalog::from_keys(keys.chain([pane])).unwrap();
+        for data in [0x007F_4DFF, 0x037F_4DFF, 0x1B7F_4DFF] {
+            assert_eq!(block_item(cell(18, data), &blocks), Some(PANE_ITEM));
+            let glass = block_item(cell(18, data), &plain);
+            assert_ne!(glass, Some(PANE_ITEM));
+        }
+        let black = block_item(cell(18, 0x0300_0000), &blocks);
+        assert_eq!(black, Some("placeable/block/glass/black_01"));
     }
 }

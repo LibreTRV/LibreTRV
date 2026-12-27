@@ -42,6 +42,7 @@ use libretrv_codec::generated::exe_103_457 as wire;
 use libretrv_codec::{Message, RawMessage};
 use libretrv_entity::UpdateBuilder;
 use libretrv_store::{AccountId, mask_glyph_id};
+use libretrv_world::custom_items::CustomItems;
 use libretrv_world::{EntityId, SessionId};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
@@ -922,10 +923,10 @@ async fn enter(
         conn.send_packed(&follower).await?;
     }
     // LibreTRV's own items' names, defined before the player's own entity shows them.
-    conn.send_packed(&protocol::custom_item_notices(
-        &player.shared.world_content.get().items,
-    ))
-    .await?;
+    let content = player.shared.world_content.get();
+    let custom = CustomItems::of(content.linked_slots);
+    conn.send_packed(&protocol::custom_item_notices(&content.items, custom))
+        .await?;
     conn.send_packed(
         &player
             .instance

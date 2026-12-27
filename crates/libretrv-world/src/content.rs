@@ -25,6 +25,7 @@ use libretrv_content::tables::{
 
 use crate::block::BlockCatalog;
 use crate::class::ClassCatalog;
+use crate::custom_items::CustomItems;
 use crate::dungeons::KitClass;
 use crate::error::WorldError;
 use crate::forge::AuraBook;
@@ -189,6 +190,9 @@ pub struct WorldContent {
     /// The class revamps its install offers ([`libretrv_content::revamp`]); empty for one that
     /// offers none.
     pub revamps: Vec<Arc<Revamp>>,
+    /// Whether linked cornerstone slots are in use: its install has a portal pane then
+    /// ([`libretrv_content::portals`]), and else nothing in the game knows of them.
+    pub linked_slots: bool,
     /// The rules of the ninja's revamp, when it is one of them ([`crate::revamps`]).
     pub ninja: Option<NinjaKit>,
     /// Gardening's tables ([`Plants`], [`crate::garden`]); empty unless read or given.
@@ -308,6 +312,7 @@ impl WorldContent {
             loot_tags: LootTags::builtin().clone(),
             fuels: FuelDefs::default(),
             revamps: Vec::new(),
+            linked_slots: false,
             ninja: None,
             plants: Plants::default(),
             fishing: FishingBook::default(),
@@ -641,7 +646,8 @@ impl WorldContent {
         let catalog =
             ItemCatalog::from_items(catalog.chain(crate::gear::generated_rings()).collect());
         // LibreTRV's own items over their prefabs (data/custom_items.yaml).
-        let catalog = crate::custom_items::CustomItems::builtin().apply(catalog);
+        let custom = CustomItems::of(install.portals().is_some());
+        let catalog = custom.apply(catalog);
         // The items used the moment they reach a player (data/used_on_grant.yaml).
         let catalog = crate::used_on_grant::UsedOnGrant::builtin().apply(catalog);
         let pools = AppearancePools::load(install)?;
@@ -671,7 +677,7 @@ impl WorldContent {
             .chain(&tower)
             .chain(tiers.map(|level| &level.name))
             .filter_map(|key| Some((key.clone(), language.get(key)?.to_owned())))
-            .chain(crate::custom_items::CustomItems::builtin().english_names(&catalog))
+            .chain(custom.english_names(&catalog))
             .collect();
         let shown = Shown::load(install, &language)?;
         let gem_tiers = GemTiers::load(install)?;
@@ -872,6 +878,7 @@ impl WorldContent {
             loot_tags: LootTags::builtin().clone(),
             fuels: FuelDefs::load(install)?,
             revamps: install.revamps().to_vec(),
+            linked_slots: install.portals().is_some(),
             ninja,
             plants,
             fishing,
