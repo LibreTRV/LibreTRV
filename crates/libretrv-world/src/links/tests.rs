@@ -1368,18 +1368,16 @@ fn eight_stay_the_same_eight_from_step_to_step() {
         let cells = (0..wide).flat_map(move |x| (0..2).map(move |up| [x, FLOOR + up, z]));
         cells.collect::<Vec<[i32; 3]>>()
     };
-    // The same four doors in the homes of three owners in a row.
+    // The same four doors in the homes of three owners in a row, Alice's in the middle.
     let alice = rig.alice;
-    let mut owners = vec![(ALICE, alice, HOME)];
-    for (session, x) in [(SessionId(20), 32), (SessionId(21), 64)] {
+    let mut owners = vec![(ALICE, alice, 32)];
+    for (session, x) in [(SessionId(20), 0), (SessionId(21), 64)] {
         let owner = account(&mut rig.store, session.0);
         rig.join(session, owner, true);
-        owners.push((session, owner, [HOME[0] + x, HOME[1]]));
+        owners.push((session, owner, x));
     }
-    for (session, owner, lot) in owners {
-        if lot != HOME {
-            rig.claim(session, lot);
-        }
+    for (session, owner, x) in owners {
+        rig.claim(session, [HOME[0] + x, HOME[1]]);
         (rig.alice, rig.builder) = (owner, session);
         for slot in 1..5_u8 {
             let n = i32::from(slot);
@@ -1388,10 +1386,16 @@ fn eight_stay_the_same_eight_from_step_to_step() {
         }
     }
     (rig.alice, rig.builder) = (alice, ALICE);
-    rig.go(ALICE, rig.before_home());
+    let at = rig
+        .cell(0, [8, FLOOR, 8])
+        .to_array()
+        .map(|v| v as f32 + 0.5);
+    rig.go(ALICE, Position::new(at[0], at[1], at[2]));
     for _ in 0..4 {
         rig.settle();
     }
+    let stand = rig.instance().plots().filter(|plot| plot.pocket).count();
+    assert_eq!(stand, 12);
     let told = |events: &[Outgoing]| -> Vec<BTreeSet<[i32; 2]>> {
         let to = events.iter().filter(|out| out.to == ALICE);
         let looks = to.filter_map(|out| match &out.event {
