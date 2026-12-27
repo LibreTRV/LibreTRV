@@ -34,6 +34,11 @@ const BESIDE: f32 = 0.5;
 /// tuning.yaml's `links`).
 const KEPT: Duration = Duration::from_secs(5);
 
+/// How many things of the pockets newly looked into one call shows ([`Instance::look_through`]), at
+/// some hundredth of a millisecond each, and what a pocket's column counts for itself.
+const SHOWN: usize = 600;
+const EACH: usize = 50;
+
 /// What a doorway is, seen from one of its ends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DoorState {
@@ -97,6 +102,8 @@ pub(crate) struct Doors {
     closed: VecDeque<Closed>,
     /// The number of the next.
     next: u32,
+    /// Whether somebody is to look into a pocket that isn't shown to it yet.
+    behind: bool,
 }
 
 #[derive(Debug)]
@@ -510,7 +517,9 @@ impl Instance {
         looks
     }
 
-    /// Every player looks through the doors it is before now, at `now`.
+    /// Every player looks through the doors it is before now, at `now`. A pocket newly looked into
+    /// brings its player everything in it, so that a call shows [`SHOWN`] things and no more, one
+    /// pocket at least; the others follow with the next ([`Doors::behind`]).
     pub(crate) fn look_through(&mut self, now: Instant) -> Vec<Outgoing> {
         let rules = self.content().data.tuning().links.clone();
         let changed: Vec<(SessionId, Vec<u8>)> = (self.sim.players.iter())
@@ -520,11 +529,32 @@ impl Instance {
                 (looks != player.looks).then_some((session, looks))
             })
             .collect();
+        let mut left = Some(SHOWN);
+        self.doors.behind = false;
         let mut events = Vec::new();
-        for (session, looks) in changed {
-            events.extend(self.moves_sight(session, None, looks, now));
+        for (session, mut looks) in changed {
+            let had = self.player_state(session).map(|player| &player.looks);
+            let had = had.cloned().unwrap_or_default();
+            looks.retain(|place| {
+                let shows = had.contains(place) || left.is_some();
+                if !had.contains(place) && shows {
+                    let lot = self.sim.corner.map(|corner| corner.lot(*place));
+                    let things = lot.map_or(0, |lot| self.things_in(lot));
+                    left = left.and_then(|left: usize| left.checked_sub(things + EACH));
+                }
+                self.doors.behind |= !shows;
+                shows
+            });
+            if looks != had {
+                events.extend(self.moves_sight(session, None, looks, now));
+            }
         }
         events
+    }
+
+    /// Whether some players' looks wait for the next [`Instance::look_through`].
+    pub(crate) fn looks_wait(&self) -> bool {
+        self.doors.behind
     }
 
     /// What the player of `session` would look into at `at`.

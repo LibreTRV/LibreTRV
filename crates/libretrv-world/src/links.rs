@@ -38,9 +38,10 @@ const FORM: u32 = 2;
 /// build of the largest takes some 5 ms.
 const AT_ONCE: usize = 1;
 
-/// How many owners' doors a call looks for people before, at least: with more owners a quarter of
-/// them, so that a full world's come in turn and all of them within `look_every`.
-const LOOKED_AT: usize = 8;
+/// How many owners' changed panes a call works out at least, and before how many owners' doors it
+/// looks for people: with more owners a quarter of them, so that a full world's come in turn and
+/// all of them within `look_every`.
+const IN_TURN: usize = 8;
 
 /// The shapes of one build, as its row holds them.
 #[derive(Serialize, Deserialize)]
@@ -286,12 +287,14 @@ impl Registry {
         }
         // How many more this call stands and takes up.
         let (mut stands, mut takes) = (AT_ONCE, AT_ONCE);
-        let mut looks = LOOKED_AT.max(owners.len().div_ceil(4));
+        let most = IN_TURN.max(owners.len().div_ceil(4));
+        let (mut looks, mut reads) = (most, most);
+        let hosts: BTreeSet<WorldId> = owners.iter().map(|(_, world)| *world).collect();
         let mut worlds = BTreeSet::new();
         for (owner, world) in owners {
             let mut linked = self.linked.remove(&owner).unwrap_or_default();
             let due = looks > 0 && since(linked.seen);
-            if !(due || linked.unfinished || since(linked.turned)) {
+            if !(due || linked.unfinished || (reads > 0 && since(linked.turned))) {
                 self.linked.insert(owner, linked);
                 continue;
             }
@@ -299,6 +302,7 @@ impl Registry {
             let stale = std::mem::take(&mut linked.stale);
             if stale {
                 linked.turned = Some(now);
+                reads = reads.saturating_sub(1);
             }
             if due {
                 linked.seen = Some(now);
@@ -322,8 +326,10 @@ impl Registry {
             }
             self.linked.insert(owner, linked);
         }
-        for world in worlds {
-            if let Some(instance) = self.instance_mut(world) {
+        for world in hosts {
+            if let Some(instance) = self.instance_mut(world)
+                && (worlds.contains(&world) || instance.looks_wait())
+            {
                 events.extend(instance.look_through(now));
             }
         }

@@ -6,7 +6,7 @@
 //! cargo test --release -p libretrvd --lib links_load -- --ignored --nocapture
 //! ```
 
-use libretrv_content::portals::{PANE_ITEM, Portals};
+use libretrv_content::portals::{PANE, PANE_ITEM, Portals};
 use libretrv_world::{BAND_BELOW, Block, LOT_DIMS, PlotSpec};
 use serde_json::json;
 
@@ -265,8 +265,12 @@ fn build(
         let cell = [n % 16, n / 256, n / 16 % 16];
         things.push(json!({"path": spawn, "cell": cell, "turn": n % 4, "item": item}));
     }
-    let blob = libretrv_world::voxels::encode(LOT_DIMS, &voxels, &content.blocks).unwrap();
-    (blob, serde_json::Value::Array(things))
+    // Every pane faces along the lot's z.
+    let own = u32::try_from(PANE.flags << 24 | PANE.value).unwrap();
+    let panes = voxels.iter().filter(|(_, block)| **block == pane);
+    let words = panes.map(|(&index, _)| (index, own)).collect();
+    let blob = libretrv_world::voxels::encode_lot(LOT_DIMS, &voxels, &words, &content.blocks);
+    (blob.unwrap(), serde_json::Value::Array(things))
 }
 
 fn row(what: &str, spent: &mut Spent) {

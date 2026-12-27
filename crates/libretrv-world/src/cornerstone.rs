@@ -1444,6 +1444,11 @@ impl PlacedCornerstone {
         panes.is_some_and(|panes| cell.is_some_and(|cell| panes.has(cell.map(|v| v as i32))))
     }
 
+    /// How many upkeep entities its garden has.
+    pub(crate) fn upkeep_count(&self) -> usize {
+        self.upkeep.len()
+    }
+
     /// How many panes it has.
     pub(crate) fn pane_count(&self) -> usize {
         self.panes.as_ref().map_or(0, Panes::len)

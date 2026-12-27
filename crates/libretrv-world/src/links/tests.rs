@@ -1051,6 +1051,47 @@ fn violet_glass_off_a_file_links_nothing() {
     assert_eq!(rig.states(0), [DoorState::Waits]);
 }
 
+/// Who comes before the doors to several builds full of things is shown them one after the other,
+/// some with each call.
+#[test]
+fn full_builds_are_shown_in_turn() {
+    let mut rig = Rig::new();
+    let away = Position::new(0.0, crate::provisional::FLAT_SURFACE_Y as f32 + 1.0, 0.0);
+    rig.go(ALICE, away);
+    let wide = |wide: i32, z| {
+        let cells = (0..wide).flat_map(move |x| (0..2).map(move |up| [x, FLOOR + up, z]));
+        cells.collect::<Vec<[i32; 3]>>()
+    };
+    for slot in 1..4_u8 {
+        let n = i32::from(slot);
+        rig.lay(0, &wide(1 + n, 3 * n));
+        rig.lay(slot, &wide(1 + n, 8));
+        let mut cornerstones = rig.store.cornerstones();
+        let row = cornerstones.latest(rig.alice, slot).unwrap().unwrap();
+        let thing = |n: u32| {
+            let cell = [n % 16, 10 + n / 256, n / 16 % 16];
+            serde_json::json!({"path": "placeable/zq/interactive_thing", "cell": cell, "turn": 0,
+                "item": "placeable/zq/thing"})
+        };
+        let things = (0..400).map(thing).collect();
+        let over = Some(row.revision);
+        let saved = cornerstones.save(rig.alice, slot, over, &row.voxel_blob, Some(&things));
+        saved.unwrap();
+    }
+    rig.registry.forget_shapes(rig.alice);
+    rig.settle();
+    assert_eq!(rig.pockets(), [1, 2, 3], "for Bob");
+    rig.go(ALICE, rig.before_home());
+    let looks = |rig: &Rig| rig.instance().player_state(ALICE).unwrap().looks.len();
+    let shown: Vec<usize> = [200, 40, 40]
+        .map(|ms| {
+            rig.wait(ms);
+            looks(&rig)
+        })
+        .into();
+    assert_eq!(shown, [2, 3, 3]);
+}
+
 /// Panes go into the owner's own builds alone, so many and no more, and no hit of a stranger's
 /// takes one.
 #[test]

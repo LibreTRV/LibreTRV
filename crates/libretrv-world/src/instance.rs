@@ -3020,6 +3020,15 @@ impl Instance {
         Some(*object.entity.get_or_insert_with(|| ids.next()))
     }
 
+    /// How many things go with the map column at `origin`: its placed objects, and the upkeep of its
+    /// garden's plants.
+    pub(crate) fn things_in(&self, origin: [i32; 2]) -> usize {
+        let plot = self.plots.at(BlockPos::new(origin[0], 0, origin[1]));
+        let build = plot.and_then(|plot| plot.cornerstone.as_deref());
+        let upkeep = build.map_or(0, PlacedCornerstone::upkeep_count);
+        self.objects_in.of(origin).count() + upkeep
+    }
+
     /// [`WorldEvent::ObjectPlaced`] for the player of `session` of each placed object in the map
     /// columns `origins`, in id order, each with the entity id it is shown with: drawn now when it
     /// was never shown before. One the client draws from its cell's record is not shown.
