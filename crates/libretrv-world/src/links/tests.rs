@@ -1159,6 +1159,82 @@ fn whoever_comes_whenever_is_shown_what_is_behind() {
     }
 }
 
+/// With four doorways side by side, whoever steps in and out of one of them goes on seeing what is
+/// behind the others, and who is there: its eyes are still outside when its feet are not. A door
+/// that closes meanwhile counts as it does for those outside.
+#[test]
+fn the_doors_beside_stay_as_one_steps_through() {
+    let mut rig = Rig::new();
+    let sizes = [(0, 2, 2), (3, 2, 3), (6, 3, 2), (10, 3, 3)];
+    let shape = |(x, wide, high): (i32, i32, i32), z| {
+        let cells = (0..wide).flat_map(move |a| (0..high).map(move |up| [x + a, FLOOR + up, z]));
+        cells.collect::<Vec<[i32; 3]>>()
+    };
+    for (slot, size) in (1..).zip(sizes) {
+        rig.lay(0, &shape(size, 6));
+        // Each twin somewhere else in its lot.
+        let twin = shape(size, 2 + 3 * i32::from(slot));
+        rig.lay(slot, &twin);
+    }
+    rig.settle();
+    assert_eq!(rig.pockets(), [1, 2, 3, 4]);
+    let lot = |rig: &Rig, slot| {
+        rig.instance()
+            .plots
+            .of(rig.alice, slot)
+            .unwrap()
+            .spec
+            .origin
+    };
+    let four: BTreeSet<[i32; 2]> = (1..5).map(|slot| lot(&rig, slot)).collect();
+    let bob = rig.registry.player(BOB).unwrap().entity;
+    let through = rig.through(0, 2);
+    rig.cross(BOB, through).unwrap();
+    rig.settle();
+
+    // What Alice is told of the pockets she is to keep, and of Bob in one of them.
+    let told = |events: &[Outgoing]| {
+        let mut looks = Vec::new();
+        for out in events.iter().filter(|out| out.to == ALICE) {
+            match &out.event {
+                WorldEvent::LooksInto { lots } => looks.push(lots.clone()),
+                WorldEvent::PlayerSpawned(view) if view.entity == bob => panic!("anew"),
+                WorldEvent::PlayerDespawned { entity } if *entity == bob => panic!("gone"),
+                _ => {}
+            }
+        }
+        looks
+    };
+    for (nth, slot) in (1..5).enumerate() {
+        for (at, way) in [(0, nth), (slot, 0)] {
+            let through = rig.through(at, way);
+            let mut events = rig.cross(ALICE, through).unwrap();
+            events.extend(rig.settle());
+            for lots in told(&events) {
+                assert_eq!(
+                    lots.iter().copied().collect::<BTreeSet<_>>(),
+                    four,
+                    "{slot}"
+                );
+                let first = (at == 0).then_some(lot(&rig, slot));
+                assert!(first.is_none_or(|own| lots[0] == own), "her own first");
+            }
+        }
+        assert_eq!(rig.space(ALICE), Space::World);
+        assert_eq!(rig.instance().player_state(ALICE).unwrap().looks.len(), 4);
+    }
+
+    // The door beside closes with her inside.
+    let through = rig.through(0, 0);
+    rig.cross(ALICE, through).unwrap();
+    rig.turn(0, &shape(sizes[3], 6)[..1], false);
+    let looks = |rig: &Rig| rig.instance().player_state(ALICE).unwrap().looks.len();
+    rig.wait(200);
+    assert_eq!(looks(&rig), 3);
+    rig.wait(2_200);
+    assert_eq!(looks(&rig), 2);
+}
+
 /// Every owner of a full world has its turn, also where the calls come so seldom that all of them are
 /// due each time.
 #[test]

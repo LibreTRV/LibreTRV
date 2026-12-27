@@ -51,6 +51,10 @@ const SIZES: [Size; 3] = [
 ];
 
 struct Load {
+    /// The doors each player was told of last, by lot.
+    doors: HashMap<(u64, [i32; 2]), Vec<portals::Door>>,
+    /// The lot of the pocket each is in.
+    inside: HashMap<u64, [i32; 2]>,
     f: Fixture,
     out: HashMap<u64, OutboxReader>,
     now: Instant,
@@ -106,6 +110,8 @@ impl Load {
         let knows = vec![Portals::builtin().name()];
         f.known = (1..=OWNERS).map(|owner| (owner, knows.clone())).collect();
         let mut load = Self {
+            doors: HashMap::new(),
+            inside: HashMap::new(),
             f,
             out: HashMap::new(),
             now: Instant::now(),
@@ -171,6 +177,7 @@ impl Load {
                 for message in drain(reader) {
                     if let Some(told) = portals::Doors::from_raw(&message) {
                         let near = told.lot == Self::lot(who);
+                        self.doors.insert((who, told.lot), told.doors.clone());
                         for door in told.doors {
                             if let portals::State::Open { lot, .. } = door.state {
                                 let since = open.entry((who, lot)).or_insert((n, near));
@@ -228,6 +235,34 @@ impl Load {
         };
         let (host, store) = (&mut self.f.host, &mut self.f.store);
         host.build(store, SessionId(n), request, self.now);
+    }
+
+    /// Owner `n` goes through its home's door `door`, or back out of the pocket it is in.
+    fn step(&mut self, n: u64, door: usize) {
+        let (lot, nth) = match self.inside.remove(&n) {
+            Some(lot) => (lot, 0),
+            None => (Self::lot(n), door),
+        };
+        let door = &self.doors[&(n, lot)][nth];
+        let portals::State::Open { leads, lot: to, .. } = door.state else {
+            panic!("{door:?}");
+        };
+        let [x, y, z] = door.opening.corner.map(|v| v as f32);
+        let cross = portals::Cross {
+            door: door.id,
+            place: leads.place([x + 0.5, y, z + 0.6]),
+            velocity: [0.0; 3],
+            yaw: 0.0,
+            pitch: 0.0,
+        };
+        if to != Self::lot(n) {
+            self.inside.insert(n, to);
+        }
+        let place = cross.place;
+        let session = SessionId(n);
+        self.f.host.cross(session, cross, self.now, false);
+        let at = self.f.host.registry().place_of(session).unwrap();
+        assert_eq!(at.to_array(), place, "{n} went through");
     }
 
     fn pane_lies(&self, n: u64) -> bool {
@@ -359,6 +394,26 @@ fn numbers_of_linked_slots() {
             assert!((1..=OWNERS).all(|n| load.pane_lies(n)));
             println!("| ({} pockets stand) | | | | | | | | |", load.pockets());
             row("standing there", load.thinks(20 * second, |_, _| {}));
+            if linked {
+                // Everybody in and out of its four doors, a step each fifth of a second.
+                let steps = |load: &mut Load, n: u32| {
+                    let turn = |owner: &u64| (owner + u64::from(n)).is_multiple_of(5);
+                    for owner in (1..=OWNERS).filter(turn) {
+                        load.step(owner, (n / 10) as usize % DOORS.len());
+                    }
+                };
+                row(
+                    "everybody steps to and fro",
+                    load.thinks(20 * second, steps),
+                );
+                assert!(load.inside.len() < OWNERS as usize);
+                for owner in 1..=OWNERS {
+                    if load.inside.contains_key(&owner) {
+                        load.step(owner, 0);
+                    }
+                }
+                load.thinks(second, |_, _| {});
+            }
             let walk = |load: &mut Load, n: u32| {
                 // To and fro along the homes, a step a think, five thinks a move.
                 for owner in (1..=OWNERS).filter(|owner| (owner + u64::from(n)) % 5 == 0) {

@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use libretrv_content::portals::{PANE, PANE_ITEM};
 use libretrv_doors::shapes::Panes;
-use libretrv_doors::{Axis, Opening};
+use libretrv_doors::{Axis, Carry, Opening};
 use libretrv_store::{Aabb, AccountId, Actor, Store, WorldId, WorldKind};
 
 use super::*;
@@ -237,8 +237,40 @@ fn shape(laid: Laid) -> BTreeMap<At, u8> {
     flat.iter().map(cell).collect()
 }
 
-/// An open door: the space it is in, its cells there, and the plot of the pocket it leads into.
-type OpenDoor = (Space, Opening, EntityId);
+/// An open door: the space it is in, its cells there, the space it leads into and how, and the plot
+/// of the build there.
+type OpenDoor = (Space, Opening, Space, Carry, EntityId);
+
+/// The pockets `at` in `own` is as near to as `blocks` through `doors`, its own aside: by a door of
+/// its space, or for one in a pocket by one beyond a door of it.
+fn behind(doors: &[OpenDoor], own: Space, at: [f32; 3], blocks: f32) -> BTreeSet<EntityId> {
+    let mut found = BTreeSet::new();
+    for (space, opening, into, leads, plot) in doors.iter().filter(|door| door.0 == own) {
+        let way = gap(opening, at);
+        if *into != Space::World && way <= blocks {
+            found.insert(*plot);
+        }
+        if *space == Space::World {
+            continue;
+        }
+        // On from the place of the door it is nearest to.
+        let cells: Vec<[i32; 3]> = opening.cells().collect();
+        let on_door = std::array::from_fn(|axis| {
+            let low = cells.iter().map(|cell| cell[axis]).min().unwrap() as f32;
+            let high = cells.iter().map(|cell| cell[axis]).max().unwrap() as f32 + 1.0;
+            at[axis].clamp(low, high)
+        });
+        let there = leads.place(on_door);
+        let next = doors.iter().filter(|door| door.0 == *into);
+        for (_, opening, into, _, plot) in next {
+            let on = way + gap(opening, there);
+            if *into != Space::World && *into != own && on <= blocks {
+                found.insert(*plot);
+            }
+        }
+    }
+    found
+}
 
 /// How often everybody looks through the doors before it, tuning.yaml's `links.look_every_ms`.
 const LOOKS: Duration = Duration::from_millis(200);
@@ -1425,15 +1457,19 @@ impl Row {
                 let [x, z] = plot.spec.origin;
                 let space = instance.space_of(BlockPos::new(x, 0, z));
                 for door in instance.doors_on(plot.spec.origin) {
-                    let DoorState::Open { lot: [x, z], .. } = door.state else {
+                    let DoorState::Open {
+                        lot: [x, z], leads, ..
+                    } = door.state
+                    else {
                         continue;
                     };
-                    let behind = BlockPos::new(x, 0, z);
-                    let to = instance.space_of(behind);
-                    if to != Space::World && to != space {
-                        let pocket = instance.plots.at(behind);
-                        let pocket = pocket.expect("an open door leads into a pocket");
-                        open.push((space, door.opening, pocket.id));
+                    let there = BlockPos::new(x, 0, z);
+                    let into = instance.space_of(there);
+                    let plot = instance.plots.at(there);
+                    let plot = plot.expect("an open door leads to a build that stands");
+                    // One that leads back into its own slot shows nothing new.
+                    if into != space {
+                        open.push((space, door.opening, into, leads, plot.id));
                     }
                 }
             }
@@ -1458,10 +1494,8 @@ impl Row {
             let looks: BTreeSet<EntityId> = its.collect();
             // The pockets behind `doors` as near as that.
             let within = |doors: &[OpenDoor], blocks: f32| -> BTreeSet<EntityId> {
-                let near = doors.iter().filter(|(its, opening, _)| {
-                    portals && *its == space && gap(opening, at) <= blocks
-                });
-                near.map(|(.., pocket)| *pocket).collect()
+                let doors = if portals { doors } else { &[] };
+                behind(doors, space, at, blocks)
             };
             let (due, may) = (within(&open, 64.0), within(&open, 72.0));
             // Through a door that closed in this call it goes on looking from now.

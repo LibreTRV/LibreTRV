@@ -151,18 +151,33 @@ impl PlotSpec {
     }
 }
 
-/// How far `at` is from the box of the opening's cells, in blocks.
-fn away(opening: &Opening, at: [f32; 3]) -> f32 {
+/// The place in the box of the opening's cells that is nearest to `at`.
+fn nearest(opening: &Opening, at: [f32; 3]) -> [f32; 3] {
     let (wide, high) = opening.mask.size();
     let (_, along) = opening.axis.across();
     let mut size = [1, high, 1];
     size[along] = wide;
-    let gap = |axis: usize| {
+    std::array::from_fn(|axis| {
         let low = opening.corner[axis] as f32;
-        let high = low + size[axis] as f32;
-        (low - at[axis]).max(at[axis] - high).max(0.0)
-    };
+        at[axis].max(low).min(low + size[axis] as f32)
+    })
+}
+
+/// How far `at` is from the box of the opening's cells, in blocks.
+fn away(opening: &Opening, at: [f32; 3]) -> f32 {
+    let nearest = nearest(opening, at);
+    let gap = |axis: usize| nearest[axis] - at[axis];
     gap(0).hypot(gap(1)).hypot(gap(2))
+}
+
+/// A way out of one space into another: an open doorway, or one that closed a moment ago.
+struct Passage {
+    /// The space it is in, and the one it leads into.
+    space: Space,
+    into: Space,
+    end: End,
+    /// Whether it closed: only who looked through it already goes on.
+    late: bool,
 }
 
 /// Whether the middle `at` of somebody, counted on as if it had gone straight ahead, is just beyond
@@ -458,62 +473,76 @@ impl Instance {
         ((build.owner(), build.slot()) == (owner, to)).then_some(lot)
     }
 
-    /// The pockets the player `player`, at `at`, is to look into at `now`, each with how far its
-    /// nearest door is, the nearest first: those an open door within `near` blocks leads into, or
-    /// where it looks into them already within `keeps`, also through one that closed less than
+    /// The doorways one looks through at `now`: those that are open, and those that closed less than
     /// `linger` ago.
+    fn passages(&self, rules: &Rules, now: Instant) -> Vec<Passage> {
+        let passage = |owner: AccountId, door: &Door, late: bool| {
+            let [to_x, to_z] = self.beyond(owner, door)?;
+            let [x, _, z] = door.opening.corner;
+            Some(Passage {
+                space: self.space_of(BlockPos::new(x, 0, z)),
+                into: self.space_of(BlockPos::new(to_x, 0, to_z)),
+                end: door.end()?,
+                late,
+            })
+        };
+        let lots = self.doors.lots.values();
+        let open = lots.flat_map(|lot| lot.doors.iter().map(|door| (lot.owner, door)));
+        let open = open.filter_map(|(owner, door)| passage(owner, door, false));
+        let fresh = |closed: &&Closed| now.saturating_duration_since(closed.at) < rules.linger;
+        let closed = self.doors.closed.iter().rev().take_while(fresh);
+        let closed = closed.filter_map(|closed| passage(closed.owner, &closed.door, true));
+        open.chain(closed).collect()
+    }
+
+    /// The pockets the player `player`, at `at`, is to look into through `passages`, each with how
+    /// far its nearest door is, the nearest first: those an open door within `near` blocks leads
+    /// into, or where it looks into them already within `keeps`, then also through one that closed.
+    ///
+    /// For one in a pocket the doors of the space beyond each of its own count too, by the way
+    /// there and on: it has just stepped in, and what it saw beside that door outside is still
+    /// before its eyes.
     fn looks_from(
         &self,
         player: &Player,
         at: [f32; 3],
         rules: &Rules,
-        now: Instant,
+        passages: &[Passage],
     ) -> Vec<(u8, f32)> {
-        if !player.portals || self.doors.lots.is_empty() {
+        if !player.portals {
             return Vec::new();
         }
-        let space = self.sim.space_at(at);
+        let own = self.sim.space_at(at);
         let mut found: BTreeMap<u8, f32> = BTreeMap::new();
-        for (&[x, z], lot) in &self.doors.lots {
-            // A lot is 16 wide and its band higher than any look reaches.
-            let [dx, dz] = [at[0] - x as f32 - 8.0, at[2] - z as f32 - 8.0];
-            if dx.hypot(dz) > rules.keeps + 12.0 || self.space_of(BlockPos::new(x, 0, z)) != space {
+        let mut finds = |into: Space, away: f32, late: bool| {
+            let Space::Pocket(place) = into else {
+                return;
+            };
+            let looks = player.looks.contains(&place);
+            let far = if looks { rules.keeps } else { rules.near };
+            if into != own && away <= far && (looks || !late) {
+                let least = found.entry(place).or_insert(away);
+                *least = least.min(away);
+            }
+        };
+        let from = |space: Space| {
+            passages
+                .iter()
+                .filter(move |passage| passage.space == space)
+        };
+        for passage in from(own) {
+            let way = away(&passage.end.opening, at);
+            if way > rules.keeps {
                 continue;
             }
-            for door in &lot.doors {
-                let Some([x, z]) = self.beyond(lot.owner, door) else {
-                    continue;
-                };
-                let Space::Pocket(place) = self.space_of(BlockPos::new(x, 0, z)) else {
-                    continue;
-                };
-                let far = if player.looks.contains(&place) {
-                    rules.keeps
-                } else {
-                    rules.near
-                };
-                let away = away(&door.opening, at);
-                if Space::Pocket(place) != space && away <= far {
-                    let least = found.entry(place).or_insert(away);
-                    *least = least.min(away);
-                }
+            finds(passage.into, way, passage.late);
+            if own == Space::World {
+                continue;
             }
-        }
-        if !player.looks.is_empty() {
-            let late = |closed: &&Closed| now.saturating_duration_since(closed.at) < rules.linger;
-            let closed = self.doors.closed.iter().rev().take_while(late);
-            for closed in closed.filter(|c| away(&c.door.opening, at) <= rules.keeps) {
-                let [x, _, z] = closed.door.opening.corner;
-                if let Some([to_x, to_z]) = self.beyond(closed.owner, &closed.door)
-                    && let Space::Pocket(place) = self.space_of(BlockPos::new(to_x, 0, to_z))
-                    && player.looks.contains(&place)
-                    && self.space_of(BlockPos::new(x, 0, z)) == space
-                    && Space::Pocket(place) != space
-                {
-                    found
-                        .entry(place)
-                        .or_insert_with(|| away(&closed.door.opening, at));
-                }
+            let there = passage.end.leads.place(nearest(&passage.end.opening, at));
+            for next in from(passage.into) {
+                let way = way + away(&next.end.opening, there);
+                finds(next.into, way, passage.late || next.late);
             }
         }
         let mut found: Vec<(u8, f32)> = found.into_iter().collect();
@@ -529,11 +558,12 @@ impl Instance {
     /// looks from afar.
     pub(crate) fn look_through(&mut self, now: Instant) -> Vec<Outgoing> {
         let rules = self.content().data.tuning().links.clone();
+        let passages = self.passages(&rules, now);
         // Whose looks change, what of them it has already, and what is new to somebody.
         let mut changed: BTreeMap<SessionId, Vec<u8>> = BTreeMap::new();
         let mut new: Vec<(f32, SessionId, u8)> = Vec::new();
         for (&session, player) in self.sim.players.iter().filter(|(_, p)| p.portals) {
-            let looks = self.looks_from(player, player.position.to_array(), &rules, now);
+            let looks = self.looks_from(player, player.position.to_array(), &rules, &passages);
             let (has, lacks): (Vec<_>, Vec<_>) =
                 (looks.into_iter()).partition(|(place, _)| player.looks.contains(place));
             if !lacks.is_empty() || has.len() != player.looks.len() {
@@ -581,7 +611,7 @@ impl Instance {
         let Some(player) = self.player_state(session) else {
             return Vec::new();
         };
-        let looks = self.looks_from(player, at.to_array(), rules, now);
+        let looks = self.looks_from(player, at.to_array(), rules, &self.passages(rules, now));
         let mut looks: Vec<u8> = looks.into_iter().map(|(place, _)| place).collect();
         looks.sort_unstable();
         looks
