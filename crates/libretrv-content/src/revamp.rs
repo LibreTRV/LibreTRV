@@ -18,7 +18,7 @@
 //! prefabs   {name: {copy: a prefab, set: {field: value}}}
 //! ```
 //!
-//! A field is named and set as [`crate::edit`] says.
+//! A field is named and set as `crate::edit` says.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock};

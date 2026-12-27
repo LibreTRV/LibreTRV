@@ -6,7 +6,7 @@
 //! panes to the world: a client that knows portals takes them for air while it is open, everybody
 //! else, every mob and every shot meets glass.
 //!
-//! Who stands before one that leads into a pocket looks into that pocket ([`Player::looks`]): its
+//! Who stands before one that leads into a pocket looks into that pocket (`Player::looks`): its
 //! lot's column goes to it, and so does what happens there.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -132,7 +132,7 @@ pub enum CrossRefusal {
     Beside,
 }
 
-/// A doorway somebody is about to go through ([`Instance::way`]).
+/// A doorway somebody is about to go through (`Instance::way`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Way {
     pub end: End,

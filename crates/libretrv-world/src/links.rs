@@ -4,9 +4,9 @@
 //!
 //! What is linked follows from the panes alone and is saved nowhere: exactly two of a shape over all
 //! the owner's slots make a pair, of one or of three none leads anywhere. Every saved build carries
-//! the list of its shapes beside its blocks ([`written`]), so that the five slots' are known
+//! the list of its shapes beside its blocks (`written`), so that the five slots' are known
 //! without reading the builds; what stands keeps its own as its panes change
-//! ([`crate::cornerstone::PlacedCornerstone::shapes`]).
+//! (`crate::cornerstone::PlacedCornerstone::shapes`).
 //!
 //! The registry stands the build behind a doorway in a pocket ([`crate::pockets`]) once somebody
 //! whose client knows portals comes near, and takes it up when nobody was for a while
@@ -678,7 +678,7 @@ impl Registry {
         instance.steps_through(door)
     }
 
-    /// Takes the player of `session` to `to`, whatever space that is in ([`Instance::take_across`]),
+    /// Takes the player of `session` to `to`, whatever space that is in (`Instance::take_across`),
     /// at an admin's word.
     pub fn stand_before(
         &mut self,
