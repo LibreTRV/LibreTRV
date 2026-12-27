@@ -14,6 +14,7 @@ libretrv-admin = { path = "crates/libretrv-admin" }
 libretrv-client = { path = "crates/libretrv-client" }
 libretrv-codec = { path = "crates/libretrv-codec" }
 libretrv-content = { path = "crates/libretrv-content" }
+libretrv-doors = { path = "crates/libretrv-doors" }
 libretrv-entity = { path = "crates/libretrv-entity" }
 libretrv-frame = { path = "crates/libretrv-frame" }
 libretrv-proto-gen = { path = "crates/libretrv-proto-gen" }

@@ -1,0 +1,10 @@
+[package]
+name = "libretrv-doors"
+description = "Doorways that lead elsewhere: their shape, where they lead and who goes through"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
