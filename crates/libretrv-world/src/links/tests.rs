@@ -468,6 +468,37 @@ fn a_pane_faces_as_it_was_laid() {
     }
 }
 
+/// The oldest saves say of no block how it was turned, and none how its lot faced: their panes face as
+/// the world shows them, along its z, and go on so once an edit has turned the build into the
+/// lot's frame.
+#[test]
+fn panes_of_an_older_save_face_as_they_are_shown() {
+    for facing in 0..4 {
+        let mut rig = Rig::facing(facing);
+        let along = if facing % 2 == 0 { door } else { side_door };
+        let cells = along([4, FLOOR, 4]);
+        let pane = Block::Palette(rig.instance().content().blocks.pane().unwrap());
+        let index = |cell: &[i32; 3]| crate::geom::linear_index(cell.map(|v| v as u32), LOT_DIMS);
+        let voxels = cells.iter().map(|cell| (index(cell), pane)).collect();
+        let blob = crate::voxels::encode(LOT_DIMS, &voxels, &rig.instance().content().blocks);
+        let mut cornerstones = rig.store.cornerstones();
+        cornerstones
+            .save(rig.alice, 1, None, &blob.unwrap(), None)
+            .unwrap();
+        rig.registry.forget_shapes(rig.alice);
+        rig.lay(0, &door([4, FLOOR, 4]));
+        rig.registry
+            .stand_pocket(&mut rig.store, rig.alice, 1, rig.now)
+            .unwrap();
+        for _ in 0..2 {
+            rig.settle();
+            assert!(is_open(rig.states(1)[0]), "{facing}: {:?}", rig.states(1));
+            // An edit elsewhere in it.
+            rig.turn(1, &[[12, FLOOR, 12]], true);
+        }
+    }
+}
+
 /// Two shapes in neighbouring layers are two doorways. Each leads into its own slot, from both
 /// sides, and who came through one is not beyond the other.
 #[test]

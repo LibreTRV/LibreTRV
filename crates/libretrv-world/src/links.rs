@@ -585,6 +585,14 @@ impl Registry {
         self.player_portals(session)
     }
 
+    /// Whether the last call left something of `owner`'s to the next.
+    #[cfg(test)]
+    pub(crate) fn is_unfinished(&self, owner: AccountId) -> bool {
+        self.linked
+            .get(&owner)
+            .is_some_and(|linked| linked.unfinished)
+    }
+
     /// Forgets what is known of `owner`'s shapes, one slot's of which changed where it doesn't
     /// stand: the next [`Registry::tend_links`] reads them again.
     pub(crate) fn forget_shapes(&mut self, owner: AccountId) {
