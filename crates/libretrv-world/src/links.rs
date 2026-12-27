@@ -245,10 +245,11 @@ impl Owner {
     }
 
     /// The build of `slot`, whose shapes are `shapes`, was taken up: where it stands next, its time
-    /// begins anew.
+    /// begins anew. Its other ends learn of it with the next call, however lately a pane changed.
     pub(crate) fn took_up(&mut self, slot: u8, shapes: Vec<Opening>) {
         self.set(slot, shapes);
         self.stale = true;
+        self.turned = None;
         self.idle.remove(&slot);
         self.cut_off.remove(&slot);
     }

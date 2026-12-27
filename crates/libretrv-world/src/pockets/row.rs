@@ -237,6 +237,9 @@ fn shape(laid: Laid) -> BTreeMap<At, u8> {
     flat.iter().map(cell).collect()
 }
 
+/// An open door: the space it is in, its cells there, and the plot of the pocket it leads into.
+type OpenDoor = (Space, Opening, EntityId);
+
 /// How often everybody looks through the doors before it, tuning.yaml's `links.look_every_ms`.
 const LOOKS: Duration = Duration::from_millis(200);
 
@@ -427,9 +430,11 @@ struct Row {
     seen: [[Option<Instant>; 2]; 2],
     twins: [[Option<Instant>; 2]; 2],
     /// Since when, as the calls found it, a player is to look into a pocket, and since when it looks
-    /// into one though it isn't: by player and the pocket's lot.
-    owed: BTreeMap<(usize, [i32; 2]), Instant>,
-    stray: BTreeMap<(usize, [i32; 2]), Instant>,
+    /// into one though it isn't: by player and the pocket's plot.
+    owed: BTreeMap<(usize, EntityId), Instant>,
+    stray: BTreeMap<(usize, EntityId), Instant>,
+    /// The open doors of each world that the last call left.
+    open: [Vec<OpenDoor>; 2],
     /// The time of the next plant, Unix ms.
     planted: i64,
     /// How often each of [`TOLD`] came about.
@@ -544,6 +549,7 @@ impl Row {
             twins: Default::default(),
             owed: BTreeMap::new(),
             stray: BTreeMap::new(),
+            open: Default::default(),
             planted: 1_000_000_000_000,
             told: Default::default(),
         }
@@ -1178,7 +1184,8 @@ impl Row {
         at[along] += door.opening.mask.0[0].trailing_zeros() as f32;
         at[across] += if nth.is_multiple_of(2) { 0.1 } else { -0.1 };
         if beside {
-            at[along] -= 2.5;
+            // Clear of the whole shape, not of its lowest cell alone.
+            at[along] = door.opening.corner[along] as f32 - 1.0;
         }
         let (to, stands) = match door.state {
             DoorState::Open { to, leads, lot } => {
@@ -1371,65 +1378,76 @@ impl Row {
     /// Everybody in `world` looks into the pockets that open doors near it lead into, a moment after
     /// they do, and into no others for long.
     fn check_looks(&mut self, world: usize) {
-        let mut open: Vec<(Space, Opening, [i32; 2])> = Vec::new();
         let instance = self.instance(world);
+        let mut open: Vec<OpenDoor> = Vec::new();
         for owner in &self.owners {
             for plot in instance.plots.owned(owner.account) {
                 let [x, z] = plot.spec.origin;
                 let space = instance.space_of(BlockPos::new(x, 0, z));
                 for door in instance.doors_on(plot.spec.origin) {
-                    if let DoorState::Open { lot, .. } = door.state {
-                        open.push((space, door.opening, lot));
+                    let DoorState::Open { lot: [x, z], .. } = door.state else {
+                        continue;
+                    };
+                    let behind = BlockPos::new(x, 0, z);
+                    let to = instance.space_of(behind);
+                    if to != Space::World && to != space {
+                        let pocket = instance.plots.at(behind);
+                        let pocket = pocket.expect("an open door leads into a pocket");
+                        open.push((space, door.opening, pocket.id));
                     }
                 }
             }
         }
+        let was_open = std::mem::replace(&mut self.open[world], open.clone());
         for who in 0..2 {
             let Some((_, space, at)) = self.space(who).filter(|(is_in, ..)| *is_in == world) else {
-                let not_its = |(player, _): &(usize, [i32; 2]), _: &mut Instant| *player != who;
                 if self.owners[who].world.is_none_or(|is_in| is_in == world) {
-                    self.owed.retain(not_its);
-                    self.stray.retain(not_its);
+                    self.owed.retain(|(player, _), _| *player != who);
+                    self.stray.retain(|(player, _), _| *player != who);
                 }
                 continue;
             };
-            let session = self.owners[who].session;
             let instance = self.instance(world);
             let corner = instance.sim.corner.unwrap();
-            let player = instance.player_state(session).unwrap();
-            let looks: BTreeSet<[i32; 2]> = (player.looks.iter())
-                .map(|place| corner.lot(*place))
-                .collect();
-            // The pockets behind doors as near as that, its own aside.
-            let within = |blocks: f32| -> BTreeSet<[i32; 2]> {
-                let near = open.iter().filter(|(its, opening, [x, z])| {
-                    let behind = instance.space_of(BlockPos::new(*x, 0, *z));
-                    let is_new = behind != Space::World && behind != space;
-                    is_new && *its == space && gap(opening, at) <= blocks
+            let player = instance.player_state(self.owners[who].session).unwrap();
+            let portals = player.portals;
+            let its = player.looks.iter().map(|place| {
+                let [x, z] = corner.lot(*place);
+                instance.plots.at(BlockPos::new(x, 0, z)).unwrap().id
+            });
+            let looks: BTreeSet<EntityId> = its.collect();
+            // The pockets behind `doors` as near as that.
+            let within = |doors: &[OpenDoor], blocks: f32| -> BTreeSet<EntityId> {
+                let near = doors.iter().filter(|(its, opening, _)| {
+                    portals && *its == space && gap(opening, at) <= blocks
                 });
-                let lots = near.filter(|_| player.portals).map(|(.., lot)| *lot);
-                lots.collect()
+                near.map(|(.., pocket)| *pocket).collect()
             };
-            let (due, may) = (within(64.0), within(72.0));
+            let (due, may) = (within(&open, 64.0), within(&open, 72.0));
+            // Through a door that closed in this call it goes on looking from now.
+            let closed = within(&was_open, 72.0);
             let now = self.now;
             self.owed
-                .retain(|(of, lot), _| *of != who || due.contains(lot));
-            for &lot in &due {
-                let since = *self.owed.entry((who, lot)).or_insert(now);
-                let shown = looks.contains(&lot);
-                assert!(shown || now - since < LOOKS, "{who} isn't shown {lot:?}");
+                .retain(|(of, pocket), _| *of != who || due.contains(pocket));
+            for &pocket in &due {
+                let since = *self.owed.entry((who, pocket)).or_insert(now);
+                let shown = looks.contains(&pocket);
+                assert!(shown || now - since < LOOKS, "{who} isn't shown {pocket}");
                 if shown && since < now {
                     self.tells("somebody goes on looking through a door");
                 } else if !shown {
                     self.tells("somebody is shown in a moment what is behind a door");
                 }
             }
-            let strays = |lot: &[i32; 2]| looks.contains(lot) && !may.contains(lot);
-            self.stray.retain(|(of, lot), _| *of != who || strays(lot));
-            for &lot in looks.iter().filter(|lot| !may.contains(*lot)) {
-                let since = *self.stray.entry((who, lot)).or_insert(now);
+            let strays = |pocket: &EntityId| {
+                looks.contains(pocket) && !may.contains(pocket) && !closed.contains(pocket)
+            };
+            self.stray
+                .retain(|(of, pocket), _| *of != who || strays(pocket));
+            for &pocket in looks.iter().filter(|pocket| !may.contains(*pocket)) {
+                let since = *self.stray.entry((who, pocket)).or_insert(now);
                 let late = Duration::from_secs(2) + LOOKS;
-                assert!(now - since < late, "{who} is shown {lot:?} still");
+                assert!(now - since < late, "{who} is shown {pocket} still");
                 self.tells("somebody looks on through a door that closed");
             }
         }
@@ -2005,7 +2023,7 @@ impl Row {
     /// The server is gone without a word, and another starts over the same database.
     fn starts_anew(&mut self) {
         (self.stores, self.threads, self.worlds) = threads(&self.path, &self.content);
-        (self.seen, self.twins) = Default::default();
+        (self.seen, self.twins, self.open) = Default::default();
         for owner in &mut self.owners {
             (owner.world, owner.inside, owner.switched) = (None, None, None);
             for slot in &mut owner.slots {
