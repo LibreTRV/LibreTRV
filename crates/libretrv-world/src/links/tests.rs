@@ -50,6 +50,8 @@ struct Rig {
     world: WorldId,
     alice: AccountId,
     bob: AccountId,
+    /// Who lays the panes in the builds of `alice`.
+    builder: SessionId,
     now: Instant,
 }
 
@@ -103,6 +105,7 @@ impl Rig {
             world,
             alice,
             bob,
+            builder: ALICE,
             now: Instant::now(),
         };
         rig.join(ALICE, alice, true);
@@ -194,7 +197,7 @@ impl Rig {
         for &cell in cells {
             let pos = self.cell(slot, cell);
             let instance = self.registry.instance_mut(self.world).unwrap();
-            let edited = instance.edit_worded(ALICE, pos, block, word, EditCause::Place);
+            let edited = instance.edit_worded(self.builder, pos, block, word, EditCause::Place);
             edited.unwrap();
         }
         if !stands {
@@ -1329,6 +1332,62 @@ fn the_doors_beside_stay_as_one_steps_through() {
     assert_eq!(looks(&rig), 3);
     rig.wait(2_200);
     assert_eq!(looks(&rig), 2);
+}
+
+/// With more pockets about than one is shown, a step in and out changes none of them: the one that is
+/// stepped into is one of the eight, and of the others as far as each other the ones shown stay.
+#[test]
+fn eight_stay_the_same_eight_from_step_to_step() {
+    let mut rig = Rig::new();
+    let wide = |wide: i32, z| {
+        let cells = (0..wide).flat_map(move |x| (0..2).map(move |up| [x, FLOOR + up, z]));
+        cells.collect::<Vec<[i32; 3]>>()
+    };
+    // The same four doors in the homes of three owners in a row.
+    let alice = rig.alice;
+    let mut owners = vec![(ALICE, alice, HOME)];
+    for (session, x) in [(SessionId(20), 32), (SessionId(21), 64)] {
+        let owner = account(&mut rig.store, session.0);
+        rig.join(session, owner, true);
+        owners.push((session, owner, [HOME[0] + x, HOME[1]]));
+    }
+    for (session, owner, lot) in owners {
+        if lot != HOME {
+            rig.claim(session, lot);
+        }
+        (rig.alice, rig.builder) = (owner, session);
+        for slot in 1..5_u8 {
+            let n = i32::from(slot);
+            rig.lay(0, &wide(1 + n, 3 * n));
+            rig.lay(slot, &wide(1 + n, 8));
+        }
+    }
+    (rig.alice, rig.builder) = (alice, ALICE);
+    rig.go(ALICE, rig.before_home());
+    for _ in 0..4 {
+        rig.settle();
+    }
+    let told = |events: &[Outgoing]| -> Vec<BTreeSet<[i32; 2]>> {
+        let to = events.iter().filter(|out| out.to == ALICE);
+        let looks = to.filter_map(|out| match &out.event {
+            WorldEvent::LooksInto { lots } => Some(lots.iter().copied().collect()),
+            _ => None,
+        });
+        looks.collect()
+    };
+    let through = rig.through(0, 0);
+    let first = told(&rig.cross(ALICE, through).unwrap());
+    assert_eq!(first[0].len(), 8);
+    for _ in 0..3 {
+        for slot in [1, 0] {
+            let mut events = rig.wait(200);
+            let through = rig.through(slot, 0);
+            events.extend(rig.cross(ALICE, through).unwrap());
+            for lots in told(&events) {
+                assert_eq!(lots, first[0]);
+            }
+        }
+    }
 }
 
 /// Every owner of a full world has its turn, also where the calls come so seldom that all of them are

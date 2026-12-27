@@ -497,7 +497,8 @@ impl Instance {
 
     /// The pockets the player `player`, at `at`, is to look into through `passages`, each with how
     /// far its nearest door is, the nearest first: those an open door within `near` blocks leads
-    /// into, or where it looks into them already within `keeps`, then also through one that closed.
+    /// into, or where it looks into them already within `keeps`, then also through one that closed;
+    /// `looks` in all, the one it is in among them.
     ///
     /// For one in a pocket the doors of the space beyond each of its own count too, by the way
     /// there and on: it has just stepped in, and what it saw beside that door outside is still
@@ -546,8 +547,21 @@ impl Instance {
             }
         }
         let mut found: Vec<(u8, f32)> = found.into_iter().collect();
+        // Where there are more, those it looks into already stay unless another is that much
+        // nearer, or of two as near as each other one would come and one go with every step.
+        let counts = |&(place, away): &(u8, f32)| {
+            let looks = player.looks.contains(&place);
+            if looks {
+                away - (rules.keeps - rules.near)
+            } else {
+                away
+            }
+        };
+        found.sort_by(|a, b| counts(a).total_cmp(&counts(b)));
+        // The one it is in is one of them.
+        let others = usize::from(own != Space::World);
+        found.truncate(rules.looks.saturating_sub(others));
         found.sort_by(|a, b| a.1.total_cmp(&b.1));
-        found.truncate(rules.looks);
         found
     }
 

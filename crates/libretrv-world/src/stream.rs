@@ -453,7 +453,12 @@ impl ColumnViews {
         if let Some(view) = self.views.get_mut(&session)
             && view.far != far
         {
+            let is_same = far.len() == view.far.len() && far.iter().all(|at| view.far.contains(at));
             view.far = far;
+            // The same ones in another order: none is due, and none goes.
+            if is_same {
+                return;
+            }
             view.turned |= view.forgot.is_some();
             view.settled = None;
             view.forgot = None;
