@@ -1579,6 +1579,60 @@ fn an_owner_is_taken_to_lay_the_twin() {
     assert_eq!(rig.instance().sim.space_at(to.to_array()), Space::World);
 }
 
+/// A slot she never used has the starter build in it as she is taken there, once: one she emptied,
+/// or cleared, stays as she left it, and without a starter build it is an empty lot.
+#[test]
+fn a_slot_never_used_has_the_starter_build() {
+    let hut = [3, FLOOR, 12];
+    let stone = Block::Palette(BlockId(3));
+    let index = crate::geom::linear_index(hut.map(|v| v as u32), LOT_DIMS);
+    let build = crate::cornerstone_file::LotBuild {
+        voxels: [(index, stone)].into(),
+        ..Default::default()
+    };
+    let mut rig = Rig::new();
+    rig.lay(0, &door([4, FLOOR, 4]));
+    rig.settle();
+    let twin = |rig: &mut Rig, slot| {
+        rig.now += Duration::from_secs(2);
+        let now = rig.now;
+        rig.registry
+            .lay_twin(&mut rig.store, ALICE, slot, now)
+            .unwrap();
+        rig.instance().block_at(rig.cell(slot, hut))
+    };
+    assert_eq!(twin(&mut rig, 1), Block::Air);
+    let start = crate::new_start::NewStart {
+        cornerstone: Some(build),
+        ..crate::new_start::NewStart::builtin().clone()
+    };
+    rig.registry.set_new_start(Some(start));
+    assert_eq!(twin(&mut rig, 2), stone);
+
+    // She breaks it, and it stays broken; the one cleared stays cleared.
+    let at = rig.cell(2, hut);
+    let instance = rig.registry.instance_mut(rig.world).unwrap();
+    instance
+        .edit(ALICE, at, Block::Air, EditCause::Place)
+        .unwrap();
+    assert_eq!(twin(&mut rig, 3), stone);
+    let now = rig.now;
+    (rig.registry)
+        .clear_cornerstone_slot(&mut rig.store, ALICE, 3, now)
+        .unwrap();
+    rig.now += Duration::from_secs(30);
+    rig.registry.tick(rig.now);
+    for slot in rig.pockets() {
+        (rig.registry)
+            .close_pocket(&mut rig.store, rig.alice, slot)
+            .unwrap();
+    }
+    rig.go(ALICE, rig.before_home());
+    for slot in [2, 3] {
+        assert_eq!(twin(&mut rig, slot), Block::Air, "{slot}");
+    }
+}
+
 /// The owner is told the shapes in all its slots, how many there are of each and where the slots
 /// are; whoever enters is told that linked slots are in use, and of the doors about it.
 #[test]

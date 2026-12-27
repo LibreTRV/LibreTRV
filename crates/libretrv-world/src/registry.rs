@@ -3046,11 +3046,7 @@ impl Registry {
         match &start.cornerstone {
             // The starter build in the marker's transaction (libretrv_store::Cornerstones::seed).
             Some(build) => {
-                let blocks = &self.content.blocks;
-                let blob = voxels::encode_lot(LOT_DIMS, &build.voxels, &build.words, blocks)
-                    .map_err(WorldError::Encode)?;
-                let fixtures =
-                    (!build.fixtures.is_empty()).then(|| serde_json::json!(build.fixtures));
+                let (blob, fixtures) = self.saved_form(build)?;
                 let seeded = (blob.as_slice(), fixtures.as_ref());
                 let note = "the new-account start's starter build";
                 let mut cornerstones = store.cornerstones();
@@ -6451,6 +6447,38 @@ impl Registry {
         (instance.slots_standing(owner), home)
     }
 
+    /// `build` as a slot's row holds it: its blocks, and its things if it has any.
+    fn saved_form(&self, build: &LotBuild) -> Result<(Vec<u8>, Option<Value>), WorldError> {
+        let blocks = &self.content.blocks;
+        let blob = voxels::encode_lot(LOT_DIMS, &build.voxels, &build.words, blocks);
+        let fixtures = (!build.fixtures.is_empty()).then(|| serde_json::json!(build.fixtures));
+        Ok((blob.map_err(WorldError::Encode)?, fixtures))
+    }
+
+    /// `owner`'s `slot`, if it was never used, gets the starter build that a fresh account finds in
+    /// its first one ([`NewStart::cornerstone`]) as its first revision. Nothing without a starter
+    /// build, for a slot with a save of any kind, a cleared one's too, or one that waits.
+    pub(crate) fn start_slot(
+        &self,
+        store: &mut Store,
+        owner: AccountId,
+        slot: u8,
+    ) -> Result<(), WorldError> {
+        let start = self.new_start.as_ref();
+        let Some(build) = start.and_then(|start| start.cornerstone.as_ref()) else {
+            return Ok(());
+        };
+        let mut cornerstones = store.cornerstones();
+        if self.save_waits(owner, slot).is_some() || cornerstones.shapes(owner)?.contains_key(&slot)
+        {
+            return Ok(());
+        }
+        let (blob, fixtures) = self.saved_form(build)?;
+        let revision = cornerstones.save(owner, slot, None, &blob, fixtures.as_ref())?;
+        info!(account = %owner, slot, revision, "a slot never used starts with the starter build");
+        Ok(())
+    }
+
     /// Imports a cornerstone for `trvctl cornerstone import`: `build`
     /// ([`crate::cornerstone_file::CornerstoneFile::build`]) becomes a new revision of `account`'s
     /// `slot` (its selected slot without one), keeping the older revisions.
@@ -6483,10 +6511,7 @@ impl Registry {
         if let Some(refusal) = refusal {
             return Err(refusal.into());
         }
-        let blocks = &self.content.blocks;
-        let blob = voxels::encode_lot(LOT_DIMS, &build.voxels, &build.words, blocks)
-            .map_err(WorldError::Encode)?;
-        let fixtures = (!build.fixtures.is_empty()).then(|| serde_json::json!(build.fixtures));
+        let (blob, fixtures) = self.saved_form(build)?;
         let mut cornerstones = store.cornerstones();
         let revision = cornerstones.import(actor, account, slot, &blob, fixtures.as_ref(), note)?;
         self.forget_shapes(account);
