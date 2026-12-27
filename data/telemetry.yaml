@@ -334,6 +334,7 @@ refusals:
   mobs::MobRefusal: data_miss
   # A step through a doorway between linked cornerstone slots (host::links): one that closed or that the player
   # is beside, one it can't have reached since its last move, and more of them than anybody makes.
+  doors::CrossRefusal: admission
   links::StepRefusal: admission
   links::StepRefusal::Afar: misuse
   links::StepRefusal::TooOften: cooldown
