@@ -136,7 +136,11 @@ pub(crate) fn plot_allows(
     cause: EditCause,
 ) -> bool {
     let damage_type = match cause {
-        EditCause::Damage(PLACE_DAMAGE_TYPE) => return true,
+        // That lets anybody's hit pass, but not on a portal pane, which others go through.
+        EditCause::Damage(PLACE_DAMAGE_TYPE) => {
+            let standing = plot.cornerstone.as_deref();
+            return standing.is_none_or(|build| !build.is_pane_at(pos) || is_owner(build));
+        }
         EditCause::Damage(damage_type) => damage_type,
         EditCause::Place => PLACE_DAMAGE_TYPE,
     };

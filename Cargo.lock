@@ -775,6 +775,7 @@ dependencies = [
  "flate2",
  "hex",
  "hmac",
+ "libretrv-doors",
  "libretrv-proto-gen",
  "libretrv-schema",
  "proptest",
@@ -886,6 +887,7 @@ name = "libretrv-world"
 version = "0.1.0"
 dependencies = [
  "libretrv-content",
+ "libretrv-doors",
  "libretrv-store",
  "proptest",
  "rusqlite",
@@ -928,6 +930,7 @@ dependencies = [
  "libretrv-client",
  "libretrv-codec",
  "libretrv-content",
+ "libretrv-doors",
  "libretrv-entity",
  "libretrv-frame",
  "libretrv-schema",

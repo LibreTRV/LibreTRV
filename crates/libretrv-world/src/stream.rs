@@ -253,6 +253,9 @@ struct ColumnView {
     /// Columns it holds apart from its circle, however far: its pocket's, for a client that knows
     /// portals ([`crate::pockets`]).
     far: Vec<[i32; 2]>,
+    /// Whether `far` changed since columns were last looked for, once they had been: some may be
+    /// due to it while it stands still.
+    turned: bool,
 }
 
 /// Where a teleport sent a player ([`ColumnViews::teleport_burst`]).
@@ -399,11 +402,14 @@ impl ColumnViews {
     /// Whether columns may still be due to the player of `session`. It has a view in a world that
     /// streams, and the last call of [`ColumnViews::columns_due_ready`] did not find every column
     /// due sent where it stood. That call left some unmade or past its budget, or had no budget
-    /// and saw the player somewhere new. Before the first call, which streaming starts with, none
+    /// and saw the player somewhere new. Or those it is to hold apart from its circle changed since,
+    /// which they do while it stands still. Before the first call, which streaming starts with, none
     /// waits.
     pub(crate) fn waits(&self, session: SessionId) -> bool {
         let view = self.views.get(&session).filter(|_| self.stream.is_some());
-        view.is_some_and(|view| view.forgot.is_some() && view.settled != view.forgot)
+        view.is_some_and(|view| {
+            view.turned || (view.forgot.is_some() && view.settled != view.forgot)
+        })
     }
 
     /// Whether the player of `session` holds the column at `origin`: always without streaming,
@@ -448,6 +454,7 @@ impl ColumnViews {
             && view.far != far
         {
             view.far = far;
+            view.turned |= view.forgot.is_some();
             view.settled = None;
             view.forgot = None;
         }
@@ -553,6 +560,7 @@ impl ColumnViews {
             return Vec::new();
         };
         let spot = view.spot(at);
+        view.turned = false;
         if view.forgot != Some(spot) {
             // A position away from a teleport's destination, sent before the client took it,
             // forgets nothing there.

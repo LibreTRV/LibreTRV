@@ -5,6 +5,8 @@ use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use libretrv_content::kiwi::Cell;
+use libretrv_doors::Opening;
+use libretrv_doors::shapes::Panes;
 use libretrv_store::{Aabb, AccountId, OBJECT_ROTATIONS, ObjectId, Store, StoreError, WorldId};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -22,6 +24,7 @@ use crate::events::{BlockChange, EntityId, EntityIds};
 use crate::garden::{self, GardenEntry};
 use crate::geom::{BlockPos, box_at, linear_index, local_of_index};
 use crate::guard::{BlockPermit, EditTarget, PlotPermit, Protection};
+use crate::links;
 use crate::objects::{ObjectSpec, ObjectView, check_object};
 use crate::voxels::{self, BlobError, VoxelSet};
 
@@ -193,6 +196,23 @@ pub(crate) struct Content {
     pub(crate) unsaved: Change,
     /// How many saved cells and fixtures could not be restored.
     pub(crate) dropped: usize,
+    /// Its portal panes in the lot's frame; `None` without linked cornerstone slots
+    /// ([`crate::links`]).
+    pub(crate) panes: Option<Panes>,
+}
+
+/// The portal panes among `voxels`, a build's, in the lot's frame; `None` where there is no such
+/// block ([`BlockCatalog::pane`]).
+pub(crate) fn panes_of(voxels: &BTreeMap<u32, Block>, blocks: &BlockCatalog) -> Option<Panes> {
+    let pane = Block::Palette(blocks.pane()?);
+    let cells = voxels.iter().filter(|(_, block)| **block == pane);
+    Some(cells.filter_map(|(&index, _)| frame_cell(index)).collect())
+}
+
+/// The cell of the lot's frame at `index` in [`LOT_DIMS`], as [`Panes`] name one.
+fn frame_cell(index: u32) -> Option<[i32; 3]> {
+    // Below 200.
+    Some(local_of_index(index, LOT_DIMS)?.map(|v| v as i32))
 }
 
 /// A cornerstone's save, as [`libretrv_store::Cornerstones::save`] writes it.
@@ -203,14 +223,16 @@ pub(crate) struct Saving {
     pub(crate) over: Option<u32>,
     pub(crate) blob: Vec<u8>,
     pub(crate) fixtures: Option<Value>,
+    /// The shapes its panes make ([`crate::links::written`]); `None` where nobody looks for them.
+    pub(crate) shapes: Option<Value>,
 }
 
 impl Saving {
     /// Writes it for `owner`; returns the revision written.
     pub(crate) fn write(&self, store: &mut Store, owner: AccountId) -> Result<u32, StoreError> {
-        let fixtures = self.fixtures.as_ref();
+        let extra = (self.fixtures.as_ref(), self.shapes.as_ref());
         let mut cornerstones = store.cornerstones();
-        cornerstones.save(owner, self.slot, self.over, &self.blob, fixtures)
+        cornerstones.save_read(owner, self.slot, self.over, &self.blob, extra)
     }
 }
 
@@ -732,6 +754,10 @@ pub(crate) struct PlacedCornerstone {
     upkeep: BTreeMap<u32, EntityId>,
     /// When its garden is next due a growth, Unix ms ([`PlacedCornerstone::tend`]).
     garden_due: i64,
+    /// Its portal panes ([`Content::panes`]), and whether one was laid or taken since
+    /// [`PlacedCornerstone::shapes_changed`] was last asked.
+    panes: Option<Panes>,
+    panes_changed: bool,
     /// The slot it saves into.
     slot: u8,
     /// Whether the owner's hits of every damage type pass ([`CornerstoneSettings::damageable`]).
@@ -806,6 +832,8 @@ impl PlacedCornerstone {
             garden: content.garden,
             upkeep,
             garden_due: i64::MIN,
+            panes: content.panes,
+            panes_changed: false,
             slot: content.settings.slot,
             damageable: content.settings.damageable,
             unsaved: content.unsaved,
@@ -898,6 +926,7 @@ impl PlacedCornerstone {
             revision: self.revision,
             unsaved: self.unsaved,
             dropped: 0,
+            panes: self.panes,
         }
     }
 
@@ -1334,7 +1363,10 @@ impl PlacedCornerstone {
             return false;
         };
         self.frame_words(blocks);
-        self.voxels.insert(index, block);
+        let before = self.voxels.insert(index, block);
+        if before.is_some_and(|before| blocks.is_pane(before)) != blocks.is_pane(block) {
+            self.turn_pane(index, blocks.is_pane(block));
+        }
         self.keep_word(index, block, None, blocks);
         // An edit ends a planted cell and may let a waiting sprout grow (crate::garden).
         self.garden.remove(&index);
@@ -1345,6 +1377,40 @@ impl PlacedCornerstone {
         }
         self.unsaved = Change::Built;
         true
+    }
+
+    /// The cell at `index` got a pane, or lost it: its group alone is read again.
+    fn turn_pane(&mut self, index: u32, laid: bool) {
+        if let (Some(panes), Some(cell)) = (&mut self.panes, frame_cell(index)) {
+            self.panes_changed |= if laid {
+                panes.lay(cell)
+            } else {
+                panes.take(cell)
+            };
+        }
+    }
+
+    /// The shapes its panes make, in the lot's frame; none without linked cornerstone slots.
+    pub(crate) fn shapes(&self) -> Vec<Opening> {
+        self.panes.as_ref().map_or_else(Vec::new, Panes::shapes)
+    }
+
+    /// Whether a pane was laid or taken since this was last asked.
+    pub(crate) fn shapes_changed(&mut self) -> bool {
+        std::mem::take(&mut self.panes_changed)
+    }
+
+    /// Whether one of its panes is at `pos`.
+    pub(crate) fn is_pane_at(&self, pos: BlockPos) -> bool {
+        let panes = self.panes.as_ref().filter(|panes| !panes.is_empty());
+        let cell = self.lot.local_of(pos);
+        // Below 200.
+        panes.is_some_and(|panes| cell.is_some_and(|cell| panes.has(cell.map(|v| v as i32))))
+    }
+
+    /// How many panes it has.
+    pub(crate) fn pane_count(&self) -> usize {
+        self.panes.as_ref().map_or(0, Panes::len)
     }
 
     /// Sets the data word of the solid cell the owner stored at `pos` to `word`, as the world shows
@@ -1501,6 +1567,10 @@ impl PlacedCornerstone {
             over: (self.revision).filter(|_| self.own_revision || self.unsaved == Change::Grown),
             blob: encode(LOT_DIMS, &self.voxels, &self.words, blocks)?,
             fixtures: (!elements.is_empty()).then_some(Value::Array(elements)),
+            shapes: self
+                .panes
+                .as_ref()
+                .map(|panes| links::written(&panes.shapes())),
         })
     }
 

@@ -253,10 +253,16 @@ impl Sim {
     }
 
     /// Whether the player of `session` is in the space `space`, or may look into it: the world
-    /// itself is everybody's.
+    /// itself is everybody's, and a pocket theirs too who are before a door to it
+    /// ([`crate::doors`]).
     pub(crate) fn sees_into(&self, session: SessionId, space: Space) -> bool {
-        let there = |player: &Player| self.space_at(player.position.to_array()) == space;
-        space == Space::World || self.players.get(&session).is_some_and(there)
+        let Space::Pocket(place) = space else {
+            return true;
+        };
+        let sees = |player: &Player| {
+            self.space_at(player.position.to_array()) == space || player.looks.contains(&place)
+        };
+        self.players.get(&session).is_some_and(sees)
     }
 
     /// Whether `event` may be told to the player of `session`: what happens in a pocket goes to
@@ -350,63 +356,107 @@ impl Instance {
         self.sim.space_at(player.position.to_array()) == self.sim.space_at(to.to_array())
     }
 
-    /// Takes the player of `session` to `to`, in whatever space that is: the one way from one into
-    /// another. In a pocket it counts as standing where it was before it went into any. Who saw it
-    /// and doesn't now is told it is gone, who does now is shown it, and so is it the others.
-    /// Whoever calls this tells its client ([`WorldEvent::PlayerTaken`]).
+    /// Takes the player of `session` to `to`, in whatever space that is. In a pocket it counts as
+    /// standing where it was before it went into any. Who saw it and doesn't now is told it is
+    /// gone, who does now is shown it, and so is it the others. Whoever calls this tells its client
+    /// ([`WorldEvent::PlayerTaken`]).
     pub(crate) fn take_across(
         &mut self,
         session: SessionId,
         to: Position,
         now: Instant,
     ) -> Vec<Outgoing> {
+        let looks = self.looks_at(session, to);
+        self.moves_sight(session, Some((to, [0.0; 3])), looks, now)
+    }
+
+    /// The player of `session` looks into the pockets `looks` from now on, and is where `to` says,
+    /// at that velocity, if it does: the one way from one space into another
+    /// ([`Instance::take_across`], [`Instance::cross`]).
+    pub(crate) fn moves_sight(
+        &mut self,
+        session: SessionId,
+        to: Option<(Position, [f32; 3])>,
+        looks: Vec<u8>,
+        now: Instant,
+    ) -> Vec<Outgoing> {
         let Some(player) = self.sim.players.get(&session) else {
             return Vec::new();
         };
         let from = self.sim.space_at(player.position.to_array());
-        let into = self.sim.space_at(to.to_array());
+        let into = to.map_or(from, |(to, _)| self.sim.space_at(to.to_array()));
         let outside = player.outside();
-        let told = if from == into {
-            Vec::new()
-        } else {
-            self.told_gone(session, from, into, now)
+        let same_looks = player.looks == looks;
+        let sees = |space: Space, stands: Space, looks: &[u8]| match space {
+            Space::World => true,
+            Space::Pocket(place) => stands == space || looks.contains(&place),
         };
+        // Who sees whom before and after: first who sees and then who is seen.
+        let (mut gone, mut shown) = (Vec::new(), Vec::new());
+        if from != into || !same_looks {
+            for (&other, them) in self
+                .sim
+                .players
+                .iter()
+                .filter(|(other, _)| **other != session)
+            {
+                let its = self.sim.space_at(them.position.to_array());
+                let seen = |space| sees(space, its, &them.looks);
+                let mine = (sees(its, from, &player.looks), sees(its, into, &looks));
+                for (pair, (before, after)) in [
+                    ((other, session), (seen(from), seen(into))),
+                    ((session, other), mine),
+                ] {
+                    if before && !after {
+                        gone.push(pair);
+                    } else if after && !before {
+                        shown.push(pair);
+                    }
+                }
+            }
+        }
+        let mut events = self.told_gone(&gone, now);
         let Some(player) = self.sim.players.get_mut(&session) else {
             return Vec::new();
         };
-        player.entered_from = (into != Space::World).then_some(outside);
-        player.position = to;
-        player.velocity = [0.0; 3];
-        player.moved_at = None;
-        player.footing = crate::void_rescue::Footing {
-            stood: Some(to),
-            ..player.footing
-        };
-        if from == into {
-            return told;
+        player.looks = looks;
+        if let Some((to, velocity)) = to {
+            player.entered_from = (into != Space::World).then_some(outside);
+            player.position = to;
+            player.velocity = velocity;
+            player.moved_at = None;
+            player.footing = crate::void_rescue::Footing {
+                stood: Some(to),
+                ..player.footing
+            };
         }
-        debug!(world = %self.id(), %session, ?from, ?into, "a player changes its space");
-        self.hold_far(session);
-        let mut events = told;
-        events.extend(self.shown_anew(session, from, into, now));
+        if from == into && same_looks {
+            return events;
+        }
+        if from != into {
+            debug!(world = %self.id(), %session, ?from, ?into, "a player changes its space");
+        }
+        events.extend(self.hold_far(session));
+        events.extend(self.shown_anew(&shown, now));
         events
     }
 
-    /// The columns the player of `session` holds apart from its circle: its pocket's lot, when its
-    /// client knows portals and so keeps the columns outside. Any other client drops what is far
-    /// from it, so that its circle goes along.
-    fn hold_far(&mut self, session: SessionId) {
-        let Some(player) = self.sim.players.get(&session).filter(|p| p.portals) else {
-            return;
+    /// The columns the player of `session` holds apart from its circle, when its client knows
+    /// portals and so keeps the columns outside: the lots of the pocket it is in and of those it
+    /// looks into, which its client is told too. Any other client drops what is far from it, so
+    /// that its circle goes along.
+    fn hold_far(&mut self, session: SessionId) -> Option<Outgoing> {
+        let player = self.sim.players.get(&session).filter(|p| p.portals)?;
+        let corner = self.sim.corner?;
+        let own = match self.sim.space_at(player.position.to_array()) {
+            Space::Pocket(place) => Some(place),
+            Space::World => None,
         };
-        let far = match (
-            self.sim.corner,
-            self.sim.space_at(player.position.to_array()),
-        ) {
-            (Some(corner), Space::Pocket(place)) => vec![corner.lot(place)],
-            _ => Vec::new(),
-        };
-        self.views.set_far(session, far);
+        let far = own.into_iter().chain(player.looks.iter().copied());
+        let far: Vec<[i32; 2]> = far.map(|place| corner.lot(place)).collect();
+        self.views.set_far(session, far.clone());
+        let looks = WorldEvent::LooksInto { lots: far };
+        Some(Outgoing::new(session, looks))
     }
 
     /// Where the circle of columns of `player` at `at` lies ([`Instance::hold_far`]).
@@ -418,38 +468,11 @@ impl Instance {
         }
     }
 
-    /// The pairs of the player of `session` and another, first who sees and then who is seen, that
-    /// see each other in one of the spaces `there` and not in `gone`, as it goes from one to the
-    /// other.
-    fn pairs(&self, session: SessionId, there: Space, gone: Space) -> Vec<(SessionId, SessionId)> {
-        let mut pairs = Vec::new();
-        for (&other, player) in &self.sim.players {
-            let its = self.sim.space_at(player.position.to_array());
-            if other == session {
-                continue;
-            }
-            let sees = |mine: Space, theirs: Space| theirs == Space::World || mine == theirs;
-            if sees(its, there) && !sees(its, gone) {
-                pairs.push((other, session));
-            }
-            if sees(there, its) && !sees(gone, its) {
-                pairs.push((session, other));
-            }
-        }
-        pairs
-    }
-
-    /// What the player of `session` and the others are told as gone as it goes from the space
-    /// `from` into `into`: called before it goes.
-    fn told_gone(
-        &self,
-        session: SessionId,
-        from: Space,
-        into: Space,
-        now: Instant,
-    ) -> Vec<Outgoing> {
+    /// What is told as gone to those who see others no more, each `pairs` who and whom: called
+    /// while they are where they were.
+    fn told_gone(&self, pairs: &[(SessionId, SessionId)], now: Instant) -> Vec<Outgoing> {
         let mut events = Vec::new();
-        for (to, of) in self.pairs(session, from, into) {
+        for &(to, of) in pairs {
             let Some(player) = self.sim.players.get(&of) else {
                 continue;
             };
@@ -464,17 +487,11 @@ impl Instance {
         events
     }
 
-    /// What the player of `session` and the others are shown of each other as it came from the
-    /// space `from` into `into`: called once it is there.
-    fn shown_anew(
-        &self,
-        session: SessionId,
-        from: Space,
-        into: Space,
-        now: Instant,
-    ) -> Vec<Outgoing> {
+    /// What those are shown who see others from now on, each of `pairs` who and whom: called once
+    /// they are where they go.
+    fn shown_anew(&self, pairs: &[(SessionId, SessionId)], now: Instant) -> Vec<Outgoing> {
         let mut events = Vec::new();
-        for (to, of) in self.pairs(session, into, from) {
+        for &(to, of) in pairs {
             let Some(player) = self.sim.players.get(&of) else {
                 continue;
             };
@@ -505,20 +522,25 @@ impl Instance {
         Some(Position::new(x, y, z))
     }
 
+    /// Whether somebody can stand at `at`: on ground, its head in no block.
+    pub(crate) fn has_room(&self, at: Position) -> bool {
+        let head = Position::new(at.x, at.y + 1.0, at.z).block();
+        let cell = head.and_then(|head| self.cell_at(head, self.is_open()));
+        let clear = !cell.is_some_and(|cell| crate::block_kinds::collides(cell.kind));
+        clear && self.stands_at(at)
+    }
+
     /// Where who comes into the pocket on the lot of `spec` stands: before its plot, else the free
     /// place on ground nearest to it.
     fn landing(&self, spec: &PlotSpec) -> Position {
         let [x, y, z] = spec.stand();
-        let plate = Position::new(x, y, z);
-        let open = self.is_open();
-        let free = |at: Position| {
-            let head = Position::new(at.x, at.y + 1.0, at.z).block();
-            let cell = head.and_then(|head| self.cell_at(head, open));
-            let clear = !cell.is_some_and(|cell| crate::block_kinds::collides(cell.kind));
-            clear && self.stands_at(at)
-        };
-        if free(plate) {
-            return plate;
+        self.landing_by(spec, Position::new(x, y, z))
+    }
+
+    /// `wanted`, or the free place on ground on the lot of `spec` nearest to it.
+    pub(crate) fn landing_by(&self, spec: &PlotSpec, wanted: Position) -> Position {
+        if self.has_room(wanted) {
+            return wanted;
         }
         let [ox, oz] = spec.origin;
         let heights = (spec.floor - LOOK).max(1)..(spec.floor + BAND_ABOVE).min(COLUMN_HEIGHT - 1);
@@ -528,10 +550,13 @@ impl Instance {
         });
         let centres =
             cells.map(|[x, y, z]| Position::new(x as f32 + 0.5, y as f32, z as f32 + 0.5));
-        let away = |at: &Position| at.distance_squared(plate);
-        let near = centres.filter(|&at| free(at));
+        let away = |at: &Position| at.distance_squared(wanted);
+        let near = centres.filter(|&at| self.has_room(at));
         near.min_by(|a, b| away(a).total_cmp(&away(b)))
-            .unwrap_or(plate)
+            .unwrap_or_else(|| {
+                let [x, y, z] = spec.stand();
+                Position::new(x, y, z)
+            })
     }
 
     /// Beside the lot of `spec`, at its plot's side: where who was in its pockets is put out, on
@@ -561,12 +586,34 @@ impl Instance {
         free.next().unwrap_or_else(|| self.spawn())
     }
 
-    /// Puts out whoever is in the pocket `place` of the home of `home`, at `now`: beside that lot,
-    /// protected as after a respawn.
-    fn put_out(&mut self, place: u8, home: &PlotSpec, now: Instant) -> Vec<Outgoing> {
+    /// Puts whoever is in the pocket of `owner`'s build of `slot` but the owner itself out beside
+    /// its home, at `now`.
+    pub(crate) fn put_guests_out(
+        &mut self,
+        owner: AccountId,
+        slot: u8,
+        now: Instant,
+    ) -> Vec<Outgoing> {
+        let home = self.plots.home(owner).map(|home| home.spec);
+        let Some(((place, _), home)) = self.pocket_of(owner, slot).zip(home) else {
+            return Vec::new();
+        };
+        self.put_out(place, &home, |account| account != owner, now)
+    }
+
+    /// Puts out who is in the pocket `place` of the home of `home`, of the accounts `whom` takes, at
+    /// `now`: beside that lot, protected as after a respawn.
+    fn put_out(
+        &mut self,
+        place: u8,
+        home: &PlotSpec,
+        whom: impl Fn(AccountId) -> bool,
+        now: Instant,
+    ) -> Vec<Outgoing> {
         let inside: Vec<SessionId> = (self.sim.players.iter())
             .filter(|(_, player)| {
-                self.sim.space_at(player.position.to_array()) == Space::Pocket(place)
+                whom(player.account)
+                    && self.sim.space_at(player.position.to_array()) == Space::Pocket(place)
             })
             .map(|(&session, _)| session)
             .collect();
@@ -665,6 +712,7 @@ impl Instance {
             at: spec.stand(),
         };
         let mut events = self.to_holders(cell, &gone);
+        events.extend(self.shut_doors(spec.origin));
         let build = self.plots.of(owner, slot)?.cornerstone.as_deref()?;
         let things: Vec<ObjectView> = build.fixture_views().collect();
         let upkeep: Vec<ObjectView> = build.upkeep_views(&self.content().blocks).collect();
@@ -679,7 +727,21 @@ impl Instance {
             }
         }
         let before = home.unwrap_or(spec);
-        events.extend(self.put_out(place, &before, now));
+        events.extend(self.put_out(place, &before, |_| true, now));
+        // Nor does anybody look into it any more.
+        let looking = |player: &Player| player.looks.contains(&place);
+        let looking = self
+            .sim
+            .players
+            .iter()
+            .filter(|(_, player)| looking(player));
+        for (session, mut looks) in looking
+            .map(|(&session, player)| (session, player.looks.clone()))
+            .collect::<Vec<_>>()
+        {
+            looks.retain(|&into| into != place);
+            events.extend(self.moves_sight(session, None, looks, now));
+        }
         // Loot that waits there for a full bag waits beside the home's lot.
         let beside = self.beside(&before);
         let sim = &self.sim;

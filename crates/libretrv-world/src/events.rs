@@ -12,8 +12,10 @@ use crate::block::Block;
 use crate::class::ClassId;
 use crate::combat::HitKind;
 use crate::cornerstone::PlotView;
+use crate::doors::Door;
 use crate::geom::{BlockPos, Position, Rotation};
 use crate::inventory::InventoryUpdate;
+use crate::links::OwnShapes;
 use crate::liquids::Liquid;
 use crate::mobs::{MobState, MobView};
 use crate::objects::ObjectView;
@@ -337,6 +339,23 @@ pub enum WorldEvent {
     /// The pocket plot `plot`, which stood at `at`, is gone with its build ([`crate::pockets`]), for
     /// those who hold its column.
     PlotGone { plot: EntityId, at: [f32; 3] },
+    /// The doorways of the build on the lot at `lot`, all of them, in the place of those told before
+    /// ([`crate::doors`]). This and the three below go only to clients that know portals.
+    Doors { lot: [i32; 2], doors: Vec<Door> },
+    /// The shapes in all the recipient's own slots, and where those are ([`crate::links`]): nothing
+    /// while its cornerstone stands nowhere.
+    Shapes(Box<OwnShapes>),
+    /// The recipient holds the columns of the pockets' lots `lots` apart from its circle, and of no
+    /// others: that of the one it is in, and of those it looks into.
+    LooksInto { lots: Vec<[i32; 2]> },
+    /// A player went through the doorway end `door` and is at `position` now, for who sees either
+    /// end. Whoever sees one end alone is also told it is gone, or shown it before.
+    PlayerCrossed {
+        entity: EntityId,
+        door: u32,
+        position: Position,
+        velocity: [f32; 3],
+    },
     /// A placed object went away.
     ObjectRemoved {
         id: ObjectId,

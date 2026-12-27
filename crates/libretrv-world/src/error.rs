@@ -54,6 +54,12 @@ pub enum RejectReason {
     /// A club's world whose garden holds its most planted cells (crate::club_garden).
     #[error("the club's garden holds the most plants it may")]
     GardenFull,
+    /// A portal pane goes into a cornerstone alone ([`crate::links`]).
+    #[error("a portal pane goes into a cornerstone alone")]
+    PaneElsewhere,
+    /// The build has as many portal panes as it may.
+    #[error("the build has as many portal panes as it may")]
+    TooManyPanes,
     /// A zone of an adventure world whose file makes it unmodifiable (the Drowned World's Sea
     /// of Regret, [`crate::AdventureGround::unmodifiable`]).
     #[error("the zone may not be changed")]

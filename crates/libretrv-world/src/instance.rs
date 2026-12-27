@@ -9,6 +9,7 @@ use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant};
 
 use libretrv_content::kiwi::Cell;
+use libretrv_doors::shapes::MOST_PANES;
 use libretrv_store::{
     Aabb, AccountId, AreaId, ObjectId, ProtectedArea, Store, World, WorldId, WorldKind,
 };
@@ -266,6 +267,9 @@ pub(crate) struct Player {
     pub(crate) columns: bool,
     /// Whether its client knows portals ([`crate::PlayerSeed::portals`]).
     pub(crate) portals: bool,
+    /// The places of the pockets it looks into through open doors, in order
+    /// ([`Instance::look_through`]).
+    pub(crate) looks: Vec<u8>,
     /// Its death, while it is dead ([`crate::combat`]), which is exactly while its vitals are at 0:
     /// `Sim::wound` begins it, a transfer carries it and only the respawn ends it.
     pub(crate) death: Option<Death>,
@@ -684,6 +688,8 @@ pub struct Instance {
     object_cells: HashMap<BlockPos, ObjectId>,
     /// The placed creatures that walk about ([`crate::npcs`]).
     pub(crate) walkers: crate::npcs::Walkers,
+    /// The doorways between the builds that stand ([`crate::doors`]).
+    pub(crate) doors: crate::doors::Doors,
     /// The Origin Portal Potion's open portals ([`crate::town_portal`]).
     pub(crate) town_portals: crate::town_portal::TownPortals,
     /// The cell a player's object holds under it, its item's material (crate::objects): what the
@@ -985,6 +991,7 @@ impl Instance {
             objects,
             object_cells,
             walkers,
+            doors: crate::doors::Doors::default(),
             town_portals: crate::town_portal::TownPortals::default(),
             anchors,
             in_range: BTreeSet::new(),
@@ -1857,6 +1864,7 @@ impl Instance {
             hit_window: None,
             columns: arrival.columns,
             portals: arrival.portals,
+            looks: Vec::new(),
             death: arrival.death,
             died_at: None,
             last_fired: Vec::new(),
@@ -2257,8 +2265,17 @@ impl Instance {
                 events: Vec::new(),
             });
         }
-        // A garden plant's upkeep entity goes with its cell (crate::garden).
         let lot = (self.plots.at(pos)).and_then(|plot| plot.cornerstone.as_ref());
+        if self.content.blocks.is_pane(block) {
+            let own = matches!(target, EditTarget::Cornerstone(_));
+            let lot = lot
+                .filter(|_| own)
+                .ok_or(reject(RejectReason::PaneElsewhere))?;
+            if lot.pane_count() >= MOST_PANES {
+                return Err(reject(RejectReason::TooManyPanes));
+            }
+        }
+        // A garden plant's upkeep entity goes with its cell (crate::garden).
         let upkeep = lot.and_then(|lot| lot.upkeep_view(pos, &self.content.blocks));
         if !self.write_block(&permit, block) {
             // Unreachable: the permit was issued against the current state.
@@ -2303,7 +2320,9 @@ impl Instance {
         let open = self.is_open();
         let copy = crate::building_blocks::mimicked(pos, own, |at| self.cell_at(at, open))?;
         let value = copy.data & crate::worldgen::MATERIAL_BITS;
-        Some((self.block_of(copy.kind, value)?, copy.data))
+        let block = self.block_of(copy.kind, value)?;
+        // A pane is laid from its item alone.
+        (!self.content.blocks.is_pane(block)).then_some((block, copy.data))
     }
 
     /// Whether `session`'s player may place a block at `pos` ([`Instance::edit`]'s rules, nothing
@@ -3157,6 +3176,7 @@ impl Instance {
             .collect();
         let holds = |[x, z]: [i32; 2]| self.has_column(session, BlockPos::new(x, 0, z));
         let mut events = self.show_plots_where(session, holds);
+        events.extend(self.show_links(session));
         events.extend(self.show_upkeep_where(session, holds));
         let columns = if self.keeps_views() {
             self.views.held(session)
@@ -3340,6 +3360,8 @@ impl Instance {
             },
         )];
         events.extend(self.show_plots_where(session, |origin| due.contains(&origin)));
+        let columns: Vec<[i32; 2]> = due.iter().copied().collect();
+        events.extend(self.show_doors(session, &columns));
         events.extend(self.show_upkeep_where(session, |origin| due.contains(&origin)));
         let due_origins: Vec<[i32; 2]> = due.iter().copied().collect();
         events.extend(self.show_harvest_in(session, &due_origins));
@@ -7018,6 +7040,7 @@ impl Instance {
             owner,
             part_of_move,
         });
+        events.extend(self.shut_doors(origin));
         // Before the cells revert: a fixture leaves air on its cell.
         for object in cornerstone.fixture_views() {
             if let Some((_, gone)) = self.take_object(object.id) {

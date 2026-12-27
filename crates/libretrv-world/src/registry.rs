@@ -906,6 +906,10 @@ pub struct Registry {
     cornerstone_hosts: BTreeMap<AccountId, WorldId>,
     /// When each player last had another slot placed, till it leaves its world.
     switched: BTreeMap<AccountId, Instant>,
+    /// What is linked between the slots of the owners in `cornerstone_hosts` ([`crate::links`]),
+    /// and when who is near was last looked at.
+    pub(crate) linked: BTreeMap<AccountId, crate::links::Owner>,
+    pub(crate) links_seen: Option<Instant>,
     /// Cornerstone saves that failed when their owner left, by owner and slot; retried by every
     /// flush and used instead of the slot's latest revision if the owner places it first.
     pending_saves: BTreeMap<(AccountId, u8), Saving>,
@@ -1391,6 +1395,8 @@ impl Registry {
             hub: None,
             cornerstone_hosts: BTreeMap::new(),
             switched: BTreeMap::new(),
+            linked: BTreeMap::new(),
+            links_seen: None,
             pending_saves: BTreeMap::new(),
             ids,
             dice: Dice::default(),
@@ -1786,7 +1792,10 @@ impl Registry {
             .ok_or(WorldError::UnknownSession(session))
     }
 
-    fn account_in(&self, session: SessionId) -> Result<(WorldId, AccountId), WorldError> {
+    pub(crate) fn account_in(
+        &self,
+        session: SessionId,
+    ) -> Result<(WorldId, AccountId), WorldError> {
         let (world, instance) = self.located(session)?;
         let account = instance
             .player_state(session)
@@ -3399,6 +3408,9 @@ impl Registry {
             instance.take_cornerstone(account, slot, part_of_move)?
         };
         events.extend(self.return_unspent(world, &cornerstone));
+        if let Some(linked) = self.linked.get_mut(&account) {
+            linked.took_up(slot, cornerstone.shapes());
+        }
         if !cornerstone.is_unsaved() {
             return Some((cornerstone, events, Ok(None)));
         }
@@ -5941,7 +5953,7 @@ impl Registry {
 
     /// Returns the content `owner`'s cornerstone is placed with in the slot `settings` selects: a
     /// failed save of that slot, otherwise the slot's latest revision, otherwise none.
-    fn saved_content(
+    pub(crate) fn saved_content(
         &self,
         store: &mut Store,
         owner: AccountId,
@@ -5995,6 +6007,7 @@ impl Registry {
             );
         }
         Ok(Content {
+            panes: cornerstone::panes_of(&voxels, &self.content.blocks),
             voxels,
             words,
             lot_words,
@@ -6353,6 +6366,7 @@ impl Registry {
             Ok(revision) => {
                 // A failed save of it would bring the old build back.
                 self.pending_saves.remove(&(owner, slot));
+                self.forget_shapes(owner);
                 info!(account = %owner, slot, revision, "cornerstone slot cleared");
                 store.cornerstones().set_name(owner, slot, None).err()
             }
@@ -6470,6 +6484,7 @@ impl Registry {
         let fixtures = (!build.fixtures.is_empty()).then(|| serde_json::json!(build.fixtures));
         let mut cornerstones = store.cornerstones();
         let revision = cornerstones.import(actor, account, slot, &blob, fixtures.as_ref(), note)?;
+        self.forget_shapes(account);
         info!(account = %account, slot, revision, "cornerstone imported");
         Ok((slot, revision))
     }
@@ -6888,6 +6903,23 @@ impl Registry {
         held.slots.extend(items.slots);
         held.quick_slots = items.quick_slots.or(held.quick_slots.take());
         held.refused |= items.refused;
+    }
+
+    /// The owners whose cornerstones stand, and in which world.
+    pub(crate) fn owners_placed(&self) -> Vec<(AccountId, WorldId)> {
+        let hosts = self.cornerstone_hosts.iter();
+        hosts.map(|(&owner, &world)| (owner, world)).collect()
+    }
+
+    /// Whether the client of `session`'s player knows portals.
+    pub(crate) fn player_portals(&self, session: SessionId) -> bool {
+        self.player(session).is_some_and(|player| player.portals)
+    }
+
+    /// Whether a save of `account`'s `slot` failed and waits, and the list of shapes it writes.
+    pub(crate) fn save_waits(&self, account: AccountId, slot: u8) -> Option<Option<&Value>> {
+        let saving = self.pending_saves.get(&(account, slot))?;
+        Some(saving.shapes.as_ref())
     }
 
     /// Whether a cornerstone save of `account` failed and waits for the next flush.

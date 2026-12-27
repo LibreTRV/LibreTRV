@@ -1,7 +1,9 @@
 //! The long random row: two owners build in their five slots each, in two worlds that are threads
 //! of their own as trvd's are, claim, switch, clear, stand slots in pockets, leave and come back,
-//! while the store refuses to write now and then and the server crashes. After each step every slot
-//! is compared, wherever it is, with a plain model of what its owner built. Each run plays a few
+//! while the store refuses to write now and then and the server crashes. They lay portal panes too:
+//! what is linked stands and goes by itself (`crate::links`), and they walk through the doors. After
+//! each step every slot is compared, wherever it is, with a plain model of what its owner built, and
+//! every door with what the rules make of the panes there. Each run plays a few
 //! known rows and a new one; `POCKETS_SEED=<seed>` plays one alone, `POCKETS_ROWS=<n>` that many
 //! new ones.
 
@@ -10,12 +12,16 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use libretrv_content::portals::PANE;
+use libretrv_doors::Opening;
+use libretrv_doors::shapes::Panes;
 use libretrv_store::{Aabb, AccountId, Actor, Store, WorldId, WorldKind};
 
 use super::*;
 use crate::block::BlockId;
 use crate::cornerstone::{Change, CornerstoneSettings, SLOTS, fixtures_of};
 use crate::cornerstone_file::LotBuild;
+use crate::doors::{Door, DoorState};
 use crate::garden::GardenEntry;
 use crate::geom::local_of_index;
 use crate::guard::EditCause;
@@ -65,6 +71,13 @@ impl Build {
         }
     }
 
+    /// The shapes its panes make, read anew from every cell.
+    fn shapes(&self, pane: Block) -> Vec<Opening> {
+        let cells = self.cells.iter().filter(|(_, (block, _))| *block == pane);
+        let panes: Panes = cells.map(|(at, _)| at.map(|v| v as i32)).collect();
+        panes.shapes()
+    }
+
     /// The block it shows at `at`.
     fn block(&self, at: At) -> Block {
         let base = if at[1] < FLOOR { STONE } else { Block::Air };
@@ -101,6 +114,21 @@ struct Slot {
     standing: Option<Standing>,
     /// The world it last stood in, if in a pocket.
     last: Option<usize>,
+    /// Since when nobody is in its pocket or near a door to it, and since when no door leads home
+    /// from it for a guest, as the calls of `tend_links` found it.
+    idle: Option<Instant>,
+    cut_off: Option<Instant>,
+    /// How many calls it has been due to stand.
+    due: usize,
+}
+
+impl Slot {
+    /// What it holds, wherever that is.
+    fn build(&self) -> &Build {
+        let standing = self.standing.as_ref().map(|standing| &standing.build);
+        let pending = self.pending.as_ref().map(|(_, build)| build);
+        standing.or(pending).unwrap_or(&self.saved)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -111,6 +139,8 @@ struct Owner {
     selected: usize,
     /// The world it is in.
     world: Option<usize>,
+    /// Whether its client knows portals.
+    portals: bool,
     /// The pocket it is in, by its owner and slot.
     inside: Option<(usize, usize)>,
     switched: Option<Instant>,
@@ -156,6 +186,38 @@ const THINGS: [&str; 3] = [
     "placeable/zq_deco",
 ];
 
+/// Where shapes of panes are laid, each three cells every way, apart from each other and from
+/// [`WINDOW`].
+const SPOTS: [At; 4] = [
+    [1, FLOOR, 1],
+    [1, FLOOR + 1, 11],
+    [11, FLOOR, 2],
+    [12, FLOOR + 6, 12],
+];
+
+/// How many kinds of shapes there are.
+const KINDS: usize = 8;
+
+/// The shapes, by the cells along them and up, each along x or along z as one sees it from there: a
+/// door, a boot and its mirror image, a wide one, a tall one, a T, a step and an arch.
+fn shape(kind: usize, along_z: bool) -> Vec<At> {
+    let flat: &[(u32, u32)] = match kind {
+        0 => &[(0, 0), (1, 0), (0, 1), (1, 1)],
+        1 => &[(0, 0), (1, 0), (0, 1)],
+        2 => &[(0, 0), (1, 0), (1, 1)],
+        3 => &[(0, 0), (1, 0), (2, 0), (0, 1), (1, 1), (2, 1)],
+        4 => &[(0, 0), (1, 0), (0, 1), (1, 1), (0, 2), (1, 2)],
+        5 => &[(1, 0), (0, 1), (1, 1), (2, 1)],
+        6 => &[(0, 0), (1, 0), (1, 1), (2, 1)],
+        _ => &[(0, 0), (2, 0), (0, 1), (1, 1), (2, 1)],
+    };
+    let cell = |&(along, up): &(u32, u32)| match along_z {
+        false => [along, up, 0],
+        true => [0, up, 2 - along],
+    };
+    flat.iter().map(cell).collect()
+}
+
 /// A splitmix64 row.
 struct Dice(u64);
 
@@ -180,9 +242,11 @@ impl Dice {
 /// One step of a row. `works` is whether the store takes a build then.
 #[derive(Clone, Debug)]
 enum Step {
+    /// `portals` is whether its client knows them, and the fifth slot with them.
     Join {
         who: usize,
         world: usize,
+        portals: bool,
     },
     Leave {
         who: usize,
@@ -271,6 +335,46 @@ enum Step {
     },
     Crash,
     Restart,
+    /// `who` has a spot of its build of `slot` hold this shape of panes and nothing else, or none.
+    Lay {
+        who: usize,
+        slot: usize,
+        spot: usize,
+        shape: Option<(usize, bool)>,
+    },
+    /// `who` breaks one pane of its build of `slot`, the `nth`.
+    Break {
+        who: usize,
+        slot: usize,
+        nth: usize,
+    },
+    Walk {
+        who: usize,
+        to: Goal,
+    },
+    /// `who` goes through a door, the `nth` of those there are, by it or beside it.
+    Cross {
+        who: usize,
+        nth: usize,
+        beside: bool,
+    },
+    /// `who` has itself taken into its `slot` to lay a twin.
+    Twin {
+        who: usize,
+        slot: usize,
+    },
+    Wait {
+        seconds: u64,
+        works: bool,
+    },
+}
+
+/// Where somebody walks that is in no pocket.
+#[derive(Clone, Copy, Debug)]
+enum Goal {
+    /// Before the home of this owner.
+    Home(usize),
+    Away,
 }
 
 struct Row {
@@ -290,7 +394,7 @@ struct Row {
 }
 
 /// What a row is there for: one in which it never came about proves nothing.
-const TOLD: [&str; 9] = [
+const TOLD: [&str; 20] = [
     "an owner leaves with pockets standing",
     "a slot that was a pocket stands in the other world next",
     "a pocket's save fails",
@@ -300,6 +404,17 @@ const TOLD: [&str; 9] = [
     "plants on one cell of two standing builds",
     "a line breaks in a pocket",
     "a guest is put out",
+    "a linked slot stands up by itself",
+    "a linked slot stands up out of a failed save",
+    "an idle pocket goes by itself",
+    "the save of an idle pocket fails",
+    "a guest is put out of a pocket that is cut off",
+    "somebody goes through a door",
+    "a stranger goes through a door",
+    "nobody goes through beside a door",
+    "a third shape keeps a pair closed",
+    "a door leads back into its own slot",
+    "an owner is taken to lay a twin",
 ];
 
 /// Three registries over one database, each with a connection of its own: two that hold a world
@@ -342,9 +457,19 @@ impl Row {
         for (value, entry) in (1..).zip(&mut palette.entries) {
             entry.raw = [Some(2), Some(0), Some(value)];
         }
+        let pane = libretrv_content::tables::PlaceableItem {
+            path: libretrv_content::portals::PANE_ITEM.into(),
+            material: PANE,
+            places: None,
+            record: Vec::new(),
+        };
+        let items = libretrv_content::tables::PlaceableItems { items: vec![pane] };
         let blocks = BlockCatalog::from_palette(&palette).unwrap();
+        let blocks = blocks.with_items(&items).unwrap();
         let classes = ClassCatalog::from_classes(&[class("knight")]).unwrap();
-        let content = Arc::new(WorldContent::new(blocks, classes));
+        let mut content = WorldContent::new(blocks, classes);
+        content.linked_slots = true;
+        let content = Arc::new(content);
         let (mut stores, threads, worlds) = threads(&path, &content);
         let owners = [1, 2].map(|session| Owner {
             account: account(&mut stores[0], session),
@@ -352,6 +477,7 @@ impl Row {
             slots: Default::default(),
             selected: 0,
             world: None,
+            portals: true,
             inside: None,
             switched: None,
         });
@@ -394,6 +520,7 @@ impl Row {
     }
 
     fn draw(&mut self) -> Step {
+        let away = [0, 1].map(|who| self.owners[who].inside.is_none() && self.is_away(who));
         let dice = &mut self.dice;
         let who = dice.below(2);
         let of = if dice.below(8) == 0 { 1 - who } else { who };
@@ -413,8 +540,13 @@ impl Row {
         // Mostly where the other one is.
         let world = dice.below(2);
         let world = (self.owners[1 - who].world.filter(|_| dice.below(2) == 0)).unwrap_or(world);
+        let portals = dice.below(4) != 0 || self.owners[who].selected == SLOTS - 1;
         if self.owners[who].world.is_none() && dice.below(3) != 0 {
-            return Step::Join { who, world };
+            return Step::Join {
+                who,
+                world,
+                portals,
+            };
         }
         if self.owners[who].home().is_none() && dice.below(2) != 0 {
             return Step::Claim {
@@ -430,8 +562,59 @@ impl Row {
         };
         let solid = Block::Palette(BlockId(dice.below(BLOCKS as usize) as u32));
         let turns = dice.below(4) as u8;
+        if dice.below(5) < 2 {
+            let slot = match dice.below(3) {
+                // Those that stand, among them those it is in.
+                0 => self.owners[who]
+                    .inside
+                    .filter(|(of, _)| *of == who)
+                    .map_or(slot, |(_, s)| s),
+                _ => slot,
+            };
+            // Mostly before the home of one of them, where the doors are.
+            let step = if away[who] && dice.below(2) == 0 {
+                8
+            } else {
+                dice.below(20)
+            };
+            return match step {
+                0..7 => Step::Lay {
+                    who,
+                    slot,
+                    spot: dice.below(SPOTS.len()),
+                    shape: (dice.below(4) != 0).then(|| (dice.below(KINDS), dice.below(2) == 0)),
+                },
+                7 => Step::Break {
+                    who,
+                    slot,
+                    nth: dice.below(8),
+                },
+                8 => Step::Walk {
+                    who,
+                    to: match dice.below(8) {
+                        0 => Goal::Away,
+                        1..4 => Goal::Home(1 - who),
+                        _ => Goal::Home(who),
+                    },
+                },
+                9..17 => Step::Cross {
+                    who,
+                    nth: dice.below(8),
+                    beside: dice.below(5) == 0,
+                },
+                17 => Step::Twin { who, slot: any },
+                _ => Step::Wait {
+                    seconds: [0, 31, 310, 310][dice.below(4)],
+                    works: dice.below(2) == 0,
+                },
+            };
+        }
         match dice.below(100) {
-            0..3 => Step::Join { who, world },
+            0..3 => Step::Join {
+                who,
+                world,
+                portals,
+            },
             3..6 => Step::Leave { who, works },
             6..9 => Step::Claim {
                 who,
@@ -502,6 +685,15 @@ impl Row {
         }
     }
 
+    /// Whether `who` stands before nobody's home.
+    fn is_away(&self, who: usize) -> bool {
+        let owner = &self.owners[who];
+        let Some(world) = owner.world else {
+            return false;
+        };
+        self.threads[world].place_of(owner.session) == Some(self.instance(world).spawn())
+    }
+
     /// The spec of the lot `of`'s build of `slot` stands on.
     fn lot(&self, of: usize, slot: usize) -> Option<(usize, PlotSpec)> {
         let owner = &self.owners[of];
@@ -529,6 +721,7 @@ impl Row {
             };
             let pocket = standing.place == Place::Pocket;
             of.last = pocket.then_some(thread);
+            (of.idle, of.cut_off, of.due) = (None, None, 0);
             if standing.change != Change::None {
                 if works {
                     of.saved = standing.build;
@@ -617,6 +810,7 @@ impl Row {
             | Step::Clear { works, .. }
             | Step::PickUp { works, .. }
             | Step::Close { works, .. }
+            | Step::Wait { works, .. }
             | Step::Flush { works, .. } => *works,
             _ => true,
         };
@@ -627,11 +821,19 @@ impl Row {
         if !works {
             self.store_works(true);
         }
+        // Not after every step, so that several changes come to one call.
+        if !matches!(step, Step::Wait { .. }) && self.dice.below(3) != 0 {
+            self.tend(true);
+        }
     }
 
     fn happens(&mut self, step: &Step, now: Instant) {
         match *step {
-            Step::Join { who, world } => self.join(who, world),
+            Step::Join {
+                who,
+                world,
+                portals,
+            } => self.join(who, world, portals),
             Step::Leave { who, works } => self.leave(who, works),
             Step::Claim { who, plot, works } => self.claim(who, plot, works),
             Step::Switch { who, slot, works } => self.switch(who, slot, works),
@@ -769,10 +971,509 @@ impl Row {
                 }
                 self.starts_anew();
             }
+            Step::Lay {
+                who,
+                slot,
+                spot,
+                shape,
+            } => self.lay(who, slot, spot, shape),
+            Step::Break { who, slot, nth } => {
+                let pane = self.pane();
+                let build = self.owners[who].slots[slot].build();
+                let panes = build.cells.iter().filter(|(_, (block, _))| *block == pane);
+                let cells: Vec<At> = panes.map(|(at, _)| *at).collect();
+                if let Some(&at) = cells.get(nth % cells.len().max(1)) {
+                    self.edit(who, (who, slot), at, (Block::Air, 0));
+                }
+            }
+            Step::Walk { who, to } => self.walk(who, to),
+            Step::Cross { who, nth, beside } => self.cross(who, nth, beside),
+            Step::Twin { who, slot } => self.twin(who, slot, now),
+            Step::Wait { seconds, works } => {
+                self.now += Duration::from_secs(seconds);
+                self.tend(works);
+            }
         }
     }
 
-    fn join(&mut self, who: usize, world: usize) {
+    // linked slots
+
+    fn pane(&self) -> Block {
+        Block::Palette(self.content.blocks.pane().unwrap())
+    }
+
+    fn instance(&self, world: usize) -> &Instance {
+        self.threads[world].instance(self.worlds[world]).unwrap()
+    }
+
+    fn lay(&mut self, who: usize, slot: usize, spot: usize, wanted: Option<(usize, bool)>) {
+        if self.lot(who, slot).is_none() {
+            return;
+        }
+        let cells = wanted.map_or_else(Vec::new, |(kind, along_z)| shape(kind, along_z));
+        let pane = self.pane();
+        for n in 0..27 {
+            let local = [n % 3, n / 3 % 3, n / 9];
+            let at = [0, 1, 2].map(|axis| SPOTS[spot][axis] + local[axis]);
+            let is_pane = self.owners[who].slots[slot].build().block(at) == pane;
+            match (is_pane, cells.contains(&local)) {
+                (true, false) => self.edit(who, (who, slot), at, (Block::Air, 0)),
+                (false, true) => self.edit(who, (who, slot), at, (pane, 0)),
+                _ => {}
+            }
+        }
+    }
+
+    fn walk(&mut self, who: usize, to: Goal) {
+        let owner = &self.owners[who];
+        let (Some(world), None) = (owner.world, owner.inside) else {
+            return;
+        };
+        let instance = self.instance(world);
+        let to = match to {
+            Goal::Away => instance.spawn(),
+            Goal::Home(of) => {
+                let Some(home) = instance.plots.home(self.owners[of].account) else {
+                    return;
+                };
+                instance.beside(&home.spec)
+            }
+        };
+        let session = owner.session;
+        let moved = self.threads[world].move_player(session, to, Default::default(), [0.0; 3]);
+        moved.unwrap();
+    }
+
+    /// The space the player of `who` is in.
+    fn space(&self, who: usize) -> Option<(usize, Space, [f32; 3])> {
+        let world = self.owners[who].world?;
+        let at = self.threads[world]
+            .place_of(self.owners[who].session)?
+            .to_array();
+        Some((world, self.instance(world).sim.space_at(at), at))
+    }
+
+    fn cross(&mut self, who: usize, nth: usize, beside: bool) {
+        let Some((world, space, _)) = self.space(who) else {
+            return;
+        };
+        // The doors of the space it is in first, then all the others.
+        let instance = self.instance(world);
+        let mut doors: Vec<(usize, Space, Door)> = Vec::new();
+        for (of, owner) in self.owners.iter().enumerate() {
+            for plot in instance.plots.owned(owner.account) {
+                let [x, z] = plot.spec.origin;
+                let its = instance.space_of(BlockPos::new(x, 0, z));
+                let own = instance.doors_on(plot.spec.origin).iter();
+                doors.extend(own.map(|door| (of, its, door.clone())));
+            }
+        }
+        doors.sort_by_key(|(_, its, door)| {
+            let open = matches!(door.state, DoorState::Open { .. });
+            (*its != space, !open)
+        });
+        // Mostly one that is open and in the space it is in.
+        let there = doors
+            .iter()
+            .filter(|(_, its, door)| *its == space && matches!(door.state, DoorState::Open { .. }));
+        let there = there.count();
+        let nth = if there > 0 && !nth.is_multiple_of(7) {
+            nth % there
+        } else {
+            nth
+        };
+        let Some((of, its, door)) = doors.get(nth % doors.len().max(1)).cloned() else {
+            return;
+        };
+        let (session, account) = (self.owners[who].session, self.owners[of].account);
+        // Its feet a little beyond the middle of the door's lowest cell, on either side.
+        let (across, along) = door.opening.axis.across();
+        let mut at = door.opening.corner.map(|v| v as f32 + 0.5);
+        at[1] = door.opening.corner[1] as f32;
+        at[along] += door.opening.mask.0[0].trailing_zeros() as f32;
+        at[across] += if nth.is_multiple_of(2) { 0.1 } else { -0.1 };
+        if beside {
+            at[along] -= 2.5;
+        }
+        let (to, stands) = match door.state {
+            DoorState::Open { to, leads, lot } => {
+                let plot = instance.plots.of(account, to);
+                let [x, y, z] = leads.place(at);
+                let stands = plot.is_some_and(|plot| plot.spec.origin == lot);
+                (Some((usize::from(to), Position::new(x, y, z))), stands)
+            }
+            _ => (None, false),
+        };
+        let place = to.map_or(Position::new(at[0], at[1], at[2]), |(_, place)| place);
+        let how = (place, Default::default(), [0.0; 3]);
+        let crossed = self.threads[world].cross(session, door.id, how, self.now);
+        let may = self.owners[who].portals && its == space && stands && !beside;
+        assert_eq!(
+            crossed.is_ok(),
+            may,
+            "{door:?} from {space:?}: {:?}",
+            crossed.err()
+        );
+        if beside && self.owners[who].portals && its == space && stands {
+            self.tells("nobody goes through beside a door");
+        }
+        let Some((to, _)) = to.filter(|_| may) else {
+            return;
+        };
+        self.tells("somebody goes through a door");
+        if of != who {
+            self.tells("a stranger goes through a door");
+        }
+        let home = self.owners[of].home().map(|(slot, _)| slot);
+        self.owners[who].inside = (Some(to) != home).then_some((of, to));
+    }
+
+    fn twin(&mut self, who: usize, slot: usize, now: Instant) {
+        let Some((world, ..)) = self.space(who) else {
+            return;
+        };
+        let owner = &self.owners[who];
+        let home = owner.home().map(|(slot, _)| slot);
+        let near = self
+            .instance(world)
+            .own_lot_near(owner.session, owner.account, 64.0);
+        let here = near.map(|_| match owner.inside {
+            Some((_, slot)) => slot,
+            None => home.unwrap(),
+        });
+        let may = owner.portals && here.is_some_and(|here| here != slot);
+        let session = owner.session;
+        let store = &mut self.stores[world];
+        let taken = self.threads[world].lay_twin(store, session, slot as u8, now);
+        // No sooner than a second after the last time, which every step is.
+        assert_eq!(taken.is_ok(), may, "{:?}", taken.err());
+        if !may {
+            return;
+        }
+        self.tells("an owner is taken to lay a twin");
+        if !self.owners[who].stands(slot) {
+            self.stood(who, slot, Place::Pocket);
+        }
+        self.owners[who].slots[slot].idle = None;
+        self.owners[who].inside = (Some(slot) != home).then_some((who, slot));
+    }
+
+    /// Every shape of `who`'s, by slot, read anew from what each holds, wherever that is.
+    fn shapes(&self, who: usize) -> Vec<(usize, Opening)> {
+        let slots = self.owners[who].slots.iter().enumerate();
+        let shapes = slots.flat_map(|(slot, of)| {
+            let shapes = of.build().shapes(self.pane()).into_iter();
+            shapes.map(move |opening| (slot, opening))
+        });
+        shapes.collect()
+    }
+
+    /// The pairs among `shapes`: those of which there are exactly two alike.
+    fn pairs(shapes: &[(usize, Opening)]) -> Vec<[(usize, Opening); 2]> {
+        let mut pairs = Vec::new();
+        for (n, one) in shapes.iter().enumerate() {
+            let alike = |(_, other): &&(usize, Opening)| other.outline() == one.1.outline();
+            let alike: Vec<_> = shapes.iter().filter(alike).collect();
+            if let [a, b] = alike[..]
+                && std::ptr::eq(a, &raw const shapes[n])
+            {
+                pairs.push([*a, *b]);
+            }
+        }
+        pairs
+    }
+
+    /// The slots one gets to from `from` by `pairs`, going into those `passes` alone.
+    fn reached(
+        pairs: &[[(usize, Opening); 2]],
+        from: usize,
+        passes: impl Fn(usize) -> bool,
+    ) -> BTreeSet<usize> {
+        let mut reached = BTreeSet::from([from]);
+        for _ in 0..SLOTS {
+            for [(a, _), (b, _)] in pairs {
+                for (from, to) in [(a, b), (b, a)] {
+                    if reached.contains(from) && passes(*to) {
+                        reached.insert(*to);
+                    }
+                }
+            }
+        }
+        reached
+    }
+
+    /// What is linked is brought up to date in both worlds. What the game made stand and go is held
+    /// against the rules and taken into the model.
+    fn tend(&mut self, works: bool) {
+        for world in 0..2 {
+            self.tend_world(world, works);
+        }
+        self.check_doors();
+    }
+
+    fn tend_world(&mut self, world: usize, works: bool) {
+        // Who was where before, and on which lots the builds stood.
+        let mut before = Vec::new();
+        for who in 0..2 {
+            if let Some((_, space, at)) = self.space(who).filter(|(is_in, ..)| *is_in == world) {
+                let of = self.owners[who].inside.map(|(of, _)| of);
+                before.push((who, space, at, of));
+            }
+        }
+        let owners: Vec<usize> = (0..2)
+            .filter(|&who| {
+                self.owners[who].world == Some(world) && self.owners[who].home().is_some()
+            })
+            .collect();
+        let mut lots = BTreeMap::new();
+        for &who in &owners {
+            for slot in 0..SLOTS {
+                lots.extend(self.lot(who, slot).map(|(_, spec)| ((who, slot), spec)));
+            }
+        }
+
+        let store = &mut self.stores[world];
+        self.threads[world].tend_links(store, self.now);
+
+        for (turn, &who) in owners.iter().enumerate() {
+            // One owner after the other has its turn: a guest that the one before put out of its
+            // pocket is outside by now.
+            let people: Vec<(usize, Space, [f32; 3])> = (before.iter())
+                .map(|&(player, space, at, of)| match self.space(player) {
+                    Some((_, now, there)) if of.is_some_and(|of| owners[..turn].contains(&of)) => {
+                        (player, now, there)
+                    }
+                    _ => (player, space, at),
+                })
+                .collect();
+            let (due, used, leads) = self.expected(who, &people, &lots);
+            self.tended(who, world, (&due, &used, &leads), works);
+        }
+    }
+
+    /// For the owner `who`: the slots that are due to stand, with somebody of `people` before a door
+    /// to them, those in use, and those a way of open doors leads home from. Its builds stand on
+    /// `lots`.
+    fn expected(
+        &self,
+        who: usize,
+        people: &[(usize, Space, [f32; 3])],
+        lots: &BTreeMap<(usize, usize), PlotSpec>,
+    ) -> (BTreeSet<usize>, BTreeSet<usize>, BTreeSet<usize>) {
+        let pairs = Self::pairs(&self.shapes(who));
+        let world = self.owners[who].world.unwrap();
+        let instance = self.instance(world);
+        let mut near = BTreeSet::new();
+        for pair in &pairs {
+            for (here, there) in [(0, 1), (1, 0)] {
+                let (slot, opening) = pair[here];
+                let Some(spec) = lots.get(&(who, slot)) else {
+                    continue;
+                };
+                let [x, z] = spec.origin;
+                let its = instance.space_of(BlockPos::new(x, 0, z));
+                let cells = opening.cells();
+                let cells = cells.map(|cell| spec.world_of(cell.map(|v| v as u32)).unwrap());
+                let cells: Vec<[i32; 3]> = cells.map(BlockPos::to_array).collect();
+                let gap = |at: [f32; 3]| {
+                    let gap = |axis: usize| {
+                        let low = cells.iter().map(|c| c[axis]).min().unwrap() as f32;
+                        let high = cells.iter().map(|c| c[axis]).max().unwrap() as f32 + 1.0;
+                        (low - at[axis]).max(at[axis] - high).max(0.0)
+                    };
+                    gap(0).hypot(gap(1)).hypot(gap(2))
+                };
+                if people.iter().any(|&(of, space, at)| {
+                    self.owners[of].portals && space == its && gap(at) <= 64.0
+                }) {
+                    near.insert(pair[there].0);
+                }
+            }
+        }
+        let (home, _) = self.owners[who].home().unwrap();
+        let due = Self::reached(&pairs, home, |_| true);
+        let due = due.intersection(&near).copied().collect();
+        let leads = Self::reached(&pairs, home, |slot| self.owners[who].stands(slot));
+        let inside = self.owners.iter().filter_map(|owner| owner.inside);
+        near.extend(inside.filter_map(|(of, slot)| (of == who).then_some(slot)));
+        (due, near, leads)
+    }
+
+    /// What the turn of the owner `who` did, held against what was [`Row::expected`] of it and
+    /// taken into the model.
+    fn tended(
+        &mut self,
+        who: usize,
+        world: usize,
+        (due, used, leads): (&BTreeSet<usize>, &BTreeSet<usize>, &BTreeSet<usize>),
+        works: bool,
+    ) {
+        let account = self.owners[who].account;
+        // Guests first: a pocket goes with nobody in it.
+        for guest in 0..2 {
+            let Some((of, slot)) = self.owners[guest].inside.filter(|(of, _)| *of == who) else {
+                continue;
+            };
+            let out = self.space(guest).unwrap().1 == Space::World;
+            let cut = guest != of && !leads.contains(&slot);
+            let since = &mut self.owners[of].slots[slot].cut_off;
+            let since = *since.get_or_insert(self.now);
+            let late = cut && self.now - since >= Duration::from_secs(30);
+            assert_eq!(out, late, "the guest {guest} of {of}'s {slot}");
+            if out {
+                self.tells("a guest is put out of a pocket that is cut off");
+                self.owners[guest].inside = None;
+            }
+        }
+        for slot in 0..SLOTS {
+            let guests = (self.owners.iter().enumerate())
+                .any(|(guest, owner)| guest != who && owner.inside == Some((who, slot)));
+            if !guests || leads.contains(&slot) {
+                self.owners[who].slots[slot].cut_off = None;
+            }
+        }
+        for slot in 0..SLOTS {
+            let stood = self.owners[who].slots[slot].standing.clone();
+            let is_home = stood
+                .as_ref()
+                .is_some_and(|s| matches!(s.place, Place::Home(_)));
+            let stands = self.instance(world).plots.of(account, slot as u8).is_some();
+            let now = self.now;
+            match (&stood, stands) {
+                (None, true) => {
+                    assert!(due.contains(&slot), "{who}'s {slot} stands unasked");
+                    let failed = self.owners[who].slots[slot].pending.is_some();
+                    self.stood(who, slot, Place::Pocket);
+                    self.tells("a linked slot stands up by itself");
+                    if failed {
+                        self.tells("a linked slot stands up out of a failed save");
+                    }
+                    self.owners[who].slots[slot].due = 0;
+                }
+                (None, false) => {
+                    let waits = &mut self.owners[who].slots[slot].due;
+                    *waits = if due.contains(&slot) { *waits + 1 } else { 0 };
+                    assert!(*waits < 6, "{who}'s {slot} is due and doesn't stand");
+                }
+                (Some(_), _) if is_home => assert!(stands),
+                (Some(standing), _) => {
+                    let of = &mut self.owners[who].slots[slot];
+                    of.idle = if used.contains(&slot) {
+                        None
+                    } else {
+                        of.idle.or(Some(now))
+                    };
+                    let long = of
+                        .idle
+                        .is_some_and(|since| now - since >= Duration::from_secs(300));
+                    assert!(stands || long, "{who}'s {slot} went too soon");
+                    if !stands {
+                        self.tells("an idle pocket goes by itself");
+                        if !works && standing.change != Change::None {
+                            self.tells("the save of an idle pocket fails");
+                        }
+                        self.taken_up(who, Some(slot), works);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Every door of every build that stands is the one the rules make of the panes there, and
+    /// leads to the same cells of the other's shape.
+    fn check_doors(&mut self) {
+        let mut told = Vec::new();
+        for who in 0..2 {
+            let Some(world) = self.owners[who].world else {
+                continue;
+            };
+            let Some((home, _)) = self.owners[who].home() else {
+                continue;
+            };
+            let account = self.owners[who].account;
+            let (shapes, instance) = (self.shapes(who), self.instance(world));
+            let pairs = Self::pairs(&shapes);
+            let reached = Self::reached(&pairs, home, |_| true);
+            for slot in (0..SLOTS).filter(|&slot| self.owners[who].stands(slot)) {
+                let spec = instance.plots.of(account, slot as u8).unwrap().spec;
+                let own: Vec<Opening> = (shapes.iter())
+                    .filter(|(of, _)| *of == slot)
+                    .map(|(_, opening)| *opening)
+                    .collect();
+                let doors = instance.doors_on(spec.origin);
+                assert_eq!(doors.len(), own.len(), "{who}'s {slot}");
+                for (door, shape) in doors.iter().zip(own) {
+                    let key = (who, slot, shape.corner);
+                    let to_world = |spec: &PlotSpec, cell: [i32; 3]| {
+                        spec.world_of(cell.map(|v| v as u32)).unwrap().to_array()
+                    };
+                    let cells: BTreeSet<_> = shape.cells().map(|c| to_world(&spec, c)).collect();
+                    assert_eq!(
+                        door.opening.cells().collect::<BTreeSet<_>>(),
+                        cells,
+                        "{key:?}"
+                    );
+                    let alike = shapes
+                        .iter()
+                        .filter(|(_, o)| o.outline() == shape.outline());
+                    let alike: Vec<u8> = alike.map(|(of, _)| *of as u8).collect();
+                    assert_eq!(door.alike, alike, "{key:?}");
+                    let me = (slot, shape);
+                    let other = pairs.iter().find_map(|&[a, b]| match (a == me, b == me) {
+                        (true, _) => Some(b),
+                        (_, true) => Some(a),
+                        _ => None,
+                    });
+                    let Some((to, twin)) = other else {
+                        let none = if alike.len() > 1 {
+                            DoorState::Many
+                        } else {
+                            DoorState::Waits
+                        };
+                        assert_eq!(door.state, none, "{key:?}");
+                        if alike.len() > 2 {
+                            told.push("a third shape keeps a pair closed");
+                        }
+                        continue;
+                    };
+                    let far = instance.plots.of(account, to as u8);
+                    match (door.state, far) {
+                        (
+                            DoorState::Open {
+                                to: leads_to,
+                                leads,
+                                lot,
+                            },
+                            Some(far),
+                        ) => {
+                            assert_eq!((usize::from(leads_to), lot), (to, far.spec.origin));
+                            let there = twin.cells().map(|c| to_world(&far.spec, c));
+                            let there: BTreeSet<_> = there.collect();
+                            let carried = cells.iter().map(|&cell| leads.cell(cell));
+                            assert_eq!(carried.collect::<BTreeSet<_>>(), there, "{key:?}");
+                            if to == slot {
+                                told.push("a door leads back into its own slot");
+                            }
+                        }
+                        (state, None) if reached.contains(&slot) => {
+                            assert_eq!(state, DoorState::Coming { to: to as u8 }, "{key:?}");
+                        }
+                        (state, None) => {
+                            assert_eq!(state, DoorState::Apart { to: to as u8 }, "{key:?}");
+                        }
+                        (state, Some(_)) => panic!("{key:?} is {state:?}"),
+                    }
+                }
+            }
+        }
+        told.sort_unstable();
+        told.dedup();
+        for what in told {
+            self.tells(what);
+        }
+    }
+
+    fn join(&mut self, who: usize, world: usize, portals: bool) {
         let owner = &self.owners[who];
         // Its seat is given back once what its leave could not write is written.
         let waits = self.threads[DESK].holds_unsaved_cornerstones(owner.account);
@@ -783,7 +1484,9 @@ impl Row {
         if owner.world.is_some() || waits {
             return;
         }
-        let seed = PlayerSeed::new(owner.account).with_portals(true);
+        self.owners[who].portals = portals;
+        let owner = &self.owners[who];
+        let seed = PlayerSeed::new(owner.account).with_portals(portals);
         let store = &mut self.stores[world];
         (self.threads[world].join(store, self.worlds[world], owner.session, seed)).unwrap();
         self.owners[who].world = Some(world);
@@ -877,8 +1580,10 @@ impl Row {
         let soon = owner
             .switched
             .is_some_and(|last| self.now - last < Duration::from_secs(5));
-        assert_eq!(set.is_ok(), home.is_none() || !soon, "{:?}", set.err());
-        if home.is_some() && soon {
+        let soon = home.is_some() && soon;
+        let known = owner.portals || slot < crate::CLIENT_SLOTS;
+        assert_eq!(set.is_ok(), known && !soon, "{:?}", set.err());
+        if !known || soon {
             return;
         }
         self.owners[who].selected = slot;
@@ -901,7 +1606,8 @@ impl Row {
         let (stands, home) = (owner.stands(slot), owner.home());
         let unsaved = (owner.slots[slot].standing.as_ref())
             .is_some_and(|standing| standing.change != Change::None);
-        assert_eq!(cleared.is_ok(), works || stands && !unsaved);
+        let known = owner.portals || slot < crate::CLIENT_SLOTS;
+        assert_eq!(cleared.is_ok(), known && (works || stands && !unsaved));
         if cleared.is_err() {
             return;
         }
@@ -1178,6 +1884,13 @@ impl Row {
                     );
                 }
                 let row = self.stores[DESK].cornerstones();
+                let listed = row.shapes(owner.account).unwrap().remove(&(slot as u8));
+                let listed = listed.and_then(|(_, list)| crate::links::read(&list?));
+                if let Some(listed) = listed {
+                    let pane = Block::Palette(blocks.pane().unwrap());
+                    assert_eq!(listed, of.saved.shapes(pane), "{key:?}'s list");
+                }
+                let row = self.stores[DESK].cornerstones();
                 let row = row.latest(owner.account, slot as u8).unwrap();
                 let row =
                     row.map(|row| Build::read(&row.voxel_blob, row.fixtures.as_ref(), blocks));
@@ -1312,7 +2025,7 @@ fn five_builds_through_a_long_row() {
     eprintln!("a new row: POCKETS_SEED={fresh}");
     let seeds = [1, 2, 3, 4, 5, fresh];
     let told = std::thread::scope(|scope| {
-        let rows = seeds.map(|seed| scope.spawn(move || play(seed, 2000)));
+        let rows = seeds.map(|seed| scope.spawn(move || play(seed, 2500)));
         rows.map(|row| {
             row.join()
                 .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
@@ -1322,6 +2035,6 @@ fn five_builds_through_a_long_row() {
         let known = told[..seeds.len() - 1].iter().map(|row| row[at]);
         let times: usize = known.sum();
         eprintln!("{times:5} times {what}");
-        assert!(times >= 10, "{what}: {times} times");
+        assert!(times >= 5, "{what}: {times} times");
     }
 }

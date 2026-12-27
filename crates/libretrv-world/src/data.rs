@@ -1256,6 +1256,29 @@ pub struct Cornerstones {
     pub pocket_objects: usize,
 }
 
+/// Linked cornerstone slots (tuning.yaml's `links`, [`crate::links`]).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Links {
+    pub near: f32,
+    pub keeps: f32,
+    pub looks: usize,
+    #[serde(rename = "look_every_ms", deserialize_with = "millis")]
+    pub look_every: Duration,
+    #[serde(rename = "idle_ms", deserialize_with = "millis")]
+    pub idle: Duration,
+    #[serde(rename = "cut_off_ms", deserialize_with = "millis")]
+    pub cut_off: Duration,
+    #[serde(rename = "retry_ms", deserialize_with = "millis")]
+    pub retry: Duration,
+    #[serde(rename = "grace_ms", deserialize_with = "millis")]
+    pub grace: Duration,
+    #[serde(rename = "twin_every_ms", deserialize_with = "millis")]
+    pub twin_every: Duration,
+    pub crossings_per_s: f64,
+    pub crossings_saved: f64,
+}
+
 /// Gardening on a cornerstone (tuning.yaml's `gardening`, [`crate::garden`]).
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1429,6 +1452,7 @@ pub struct Tuning {
     pub wear: Wear,
     pub crafting: Crafting,
     pub cornerstones: Cornerstones,
+    pub links: Links,
     pub gardening: Gardening,
     pub walks: Walks,
     pub flask: Flask,
