@@ -646,7 +646,8 @@ fn starter_cornerstone(path: &Path, content: &WorldContent) -> Result<LotBuild, 
     let text = std::fs::read_to_string(path).map_err(|error| failed(error.to_string()))?;
     let file = CornerstoneFile::read(&text).map_err(|error| failed(error.to_string()))?;
     let build = file
-        .build(content)
+        // It goes to everybody, and nobody is to begin with panes.
+        .build(content, false)
         .map_err(|error| failed(error.to_string()))?;
     info!(
         cells = build.voxels.len(),

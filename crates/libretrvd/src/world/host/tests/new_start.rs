@@ -166,7 +166,7 @@ fn first_claim_raises_starter_build() {
         }],
         ..CornerstoneFile::default()
     };
-    let build = file.build(f.host.registry().content()).unwrap();
+    let build = file.build(f.host.registry().content(), false).unwrap();
     let mut start = new_start::NewStart::builtin().clone();
     start.cornerstone = Some(build);
     f = f.on(start);

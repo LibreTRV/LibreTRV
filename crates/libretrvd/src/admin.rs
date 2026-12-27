@@ -2923,7 +2923,7 @@ impl Backend {
             .for_account(id, move |store, host| {
                 let account = existing(store, id)?;
                 let build = file
-                    .build(host.registry().content())
+                    .build(host.registry().content(), true)
                     .map_err(|error| JobError::Refused(error.to_string()))?;
                 let note = format!("from {}", params.name);
                 let (slot, revision) =

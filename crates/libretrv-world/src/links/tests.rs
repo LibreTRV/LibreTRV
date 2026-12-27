@@ -1146,10 +1146,11 @@ fn a_pet_comes_along() {
     assert!(pet.is_some() && (stands.position[0] - through.1.x).abs() < 4.0);
 }
 
-/// Violet glass of a cornerstone file, in the shape of a door at home, is glass once it is in a
-/// slot, and links nothing.
+/// A cornerstone file that an admin imports keeps its panes, each with its front, and they link as if
+/// laid. Glass a shade off is glass, and all of it is in a server without linked slots and in the
+/// build everybody starts with.
 #[test]
-fn violet_glass_off_a_file_links_nothing() {
+fn a_file_keeps_its_panes_and_no_other_glass() {
     use crate::cornerstone_file::{CornerstoneFile, LotCell};
 
     let glass = |path: &str, value| PlaceableItem {
@@ -1165,30 +1166,54 @@ fn violet_glass_off_a_file_links_nothing() {
     let mut content = Arc::unwrap_or_clone(content());
     let blocks = BlockCatalog::from_palette(&palette()).unwrap();
     content.blocks = blocks.with_items(&PlaceableItems { items }).unwrap();
+    let unlinked = {
+        let mut content = content.clone();
+        content.linked_slots = false;
+        content
+    };
     let mut rig = Rig::of(Arc::new(content), 0);
-    let cells = door([4, FLOOR, 4]);
-    rig.lay(0, &cells);
-    let pane = Block::Palette(rig.instance().content().blocks.pane().unwrap());
-    let data = crate::columns::block_cell(&rig.instance().content().blocks, pane);
-    let data = data.unwrap().data;
-    let cell = |cell: &[i32; 3]| LotCell {
-        cell: cell.map(|v| v as u32),
-        kind: 18,
-        data,
+    // Seen from behind an L is another: the file's has its front to the other side.
+    let mirrored = |[x, y, z]: [i32; 3]| vec![[x, y, z], [x + 1, y, z], [x + 1, y + 1, z]];
+    rig.lay(0, &boot([4, FLOOR, 4]));
+    let file = |shade: u32| {
+        let cell = |cell: &[i32; 3]| LotCell {
+            cell: cell.map(|v| v as u32),
+            kind: 18,
+            data: 2 << 27 | 3 << 24 | (PANE.value as u32 + shade),
+        };
+        CornerstoneFile {
+            cells: mirrored([7, FLOOR, 9]).iter().map(cell).collect(),
+            ..CornerstoneFile::default()
+        }
     };
-    let file = CornerstoneFile {
-        cells: cells.iter().map(cell).collect(),
-        ..CornerstoneFile::default()
+    let panes = |build: &crate::cornerstone_file::LotBuild, content: &WorldContent| {
+        let blocks = build.voxels.values();
+        blocks
+            .filter(|block| content.blocks.is_pane(**block))
+            .count()
     };
-    let build = file.build(rig.instance().content()).unwrap();
-    assert_eq!((build.voxels.len(), build.stand_ins), (cells.len(), 0));
-    let admin = Actor::Admin { uid: 1, pid: 1 };
-    let (alice, slot) = (rig.alice, Some(2));
-    (rig.registry)
-        .import_cornerstone(&mut rig.store, admin, alice, slot, &build, "test")
-        .unwrap();
-    rig.settle();
-    assert_eq!(rig.states(0), [DoorState::Waits]);
+    let content: &WorldContent = rig.instance().content();
+    let kept = file(0).build(content, true).unwrap();
+    assert_eq!((panes(&kept, content), kept.stand_ins), (3, 0));
+    for (build, content) in [
+        (file(1).build(content, true), content),
+        (file(0).build(content, false), content),
+        (file(0).build(&unlinked, true), &unlinked),
+    ] {
+        let build = build.unwrap();
+        assert_eq!((build.voxels.len(), panes(&build, content)), (3, 0));
+    }
+
+    let glass = file(1).build(rig.instance().content(), true).unwrap();
+    for (build, linked) in [(&glass, false), (&kept, true)] {
+        let admin = Actor::Admin { uid: 1, pid: 1 };
+        let (alice, slot) = (rig.alice, Some(2));
+        (rig.registry)
+            .import_cornerstone(&mut rig.store, admin, alice, slot, build, "test")
+            .unwrap();
+        rig.settle();
+        assert_eq!(is_open(rig.states(0)[0]), linked, "{:?}", rig.states(0));
+    }
 }
 
 /// The pockets `who` is told it looks into while `ticks` ticks of trvd pass, one list after the other.

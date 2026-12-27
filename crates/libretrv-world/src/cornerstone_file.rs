@@ -6,6 +6,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 
+use libretrv_content::kiwi::Cell;
+use libretrv_content::portals;
 use libretrv_content::tables::PlacementMaterial;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -162,13 +164,27 @@ impl CornerstoneFile {
         ended.then_some(file).ok_or(incomplete)
     }
 
-    /// Its build in `content`'s terms.
-    pub fn build(&self, content: &WorldContent) -> Result<LotBuild, BuildError> {
+    /// Its build in `content`'s terms, a cell no block has being the nearest that is. A portal pane
+    /// is one again with its front only where `panes` says so and linked slots are in use, else
+    /// the nearest other glass.
+    pub fn build(&self, content: &WorldContent, panes: bool) -> Result<LotBuild, BuildError> {
+        let pane = content
+            .blocks
+            .pane()
+            .filter(|_| panes && content.linked_slots);
         let mut build = LotBuild::default();
         for cell in &self.cells {
             let index = linear_index(cell.cell, LOT_DIMS);
+            let its = Cell {
+                kind: cell.kind,
+                data: cell.data,
+                light: 0,
+            };
             let block = if cell.kind == 0 {
                 Block::Air
+            } else if let Some(pane) = pane.filter(|_| portals::is_pane(its)) {
+                build.words.insert(index, cell.data);
+                Block::Palette(pane)
             } else {
                 let material = PlacementMaterial {
                     block_type: i64::from(cell.kind),
