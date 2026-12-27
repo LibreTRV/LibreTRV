@@ -305,18 +305,25 @@ impl Cornerstones<'_> {
         Ok(shapes)
     }
 
-    /// Notes the `shapes` read of `slot`'s `revision`, unless they are known already.
+    /// Notes the `shapes` read of `slot`'s `revision`, where it still has the list `was` that said
+    /// nothing.
     pub fn set_shapes(
         &mut self,
         account: AccountId,
         slot: u8,
         revision: u32,
-        shapes: &Value,
+        (was, shapes): (Option<&Value>, &Value),
     ) -> Result<()> {
         self.store.conn.execute(
             "UPDATE cornerstones SET shapes = ?4
-             WHERE account_id = ?1 AND slot = ?2 AND revision = ?3 AND shapes IS NULL",
-            params![account, slot, revision, json_param(Some(shapes))],
+             WHERE account_id = ?1 AND slot = ?2 AND revision = ?3 AND shapes IS ?5",
+            params![
+                account,
+                slot,
+                revision,
+                json_param(Some(shapes)),
+                json_param(was)
+            ],
         )?;
         Ok(())
     }

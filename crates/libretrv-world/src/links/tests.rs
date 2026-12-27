@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use libretrv_content::portals::{PANE, PANE_ITEM};
 use libretrv_content::tables::{PlaceableItem, PlaceableItems, PlacementMaterial};
-use libretrv_doors::Place;
+use libretrv_doors::{Axis, Place};
 use libretrv_store::{Aabb, Actor};
 
 use super::*;
@@ -83,12 +83,14 @@ impl Rig {
         let mut store = Store::open_in_memory().unwrap();
         let mut flat = flat_hub(&content.blocks);
         flat.hub.config.bounds = Aabb::from_corners([-4096, 0, -4096], [4095, 255, 4095]);
-        let plot = |origin| PlotSpec {
+        let plot = |origin, facing| PlotSpec {
             origin,
             floor: crate::provisional::FLAT_SURFACE_Y + 1,
             facing,
         };
-        flat.hub.config.plots = vec![plot(HOME), plot([HOME[0] + 32, HOME[1]]), plot(FAR)];
+        // Each beside the first faces a quarter further.
+        let row = (0..4).map(|n| plot([HOME[0] + 32 * n, HOME[1]], (facing + n as u8) % 4));
+        flat.hub.config.plots = row.chain([plot(FAR, facing)]).collect();
         let mut registry = registry(content, flat);
         let world = registry.ensure_hub(&mut store).unwrap();
         let [alice, bob] = [1, 2].map(|session| account(&mut store, session));
@@ -157,9 +159,15 @@ impl Rig {
         (0..12).flat_map(|_| self.wait(100)).collect()
     }
 
-    /// Alice's slot `slot` holds `cells` of panes more, or less; one that stands nowhere is stood
-    /// for that.
+    /// Alice's slot `slot` holds `cells` of panes more, or less, each facing as the row they make;
+    /// one that stands nowhere is stood for that.
     fn turn(&mut self, slot: u8, cells: &[[i32; 3]], lays: bool) {
+        let along_z = cells.iter().any(|cell| cell[2] != cells[0][2]);
+        self.turn_to(slot, cells, lays.then_some(u8::from(along_z)));
+    }
+
+    /// [`Rig::turn`], the panes laid turned by `turn` quarters in the lot's frame.
+    fn turn_to(&mut self, slot: u8, cells: &[[i32; 3]], turn: Option<u8>) {
         let stands = self.instance().slots_standing(self.alice).contains(&slot);
         if !stands {
             let account = self.alice;
@@ -167,12 +175,24 @@ impl Rig {
                 .stand_pocket(&mut self.store, account, slot, self.now)
                 .unwrap();
         }
-        let pane = Block::Palette(self.instance().content().blocks.pane().unwrap());
-        let block = if lays { pane } else { Block::Air };
+        let blocks = &self.instance().content().blocks;
+        let pane = Block::Palette(blocks.pane().unwrap());
+        let own = crate::columns::block_cell(blocks, pane).unwrap().data;
+        let facing = self
+            .instance()
+            .plots
+            .of(self.alice, slot)
+            .unwrap()
+            .spec
+            .facing;
+        // As the world shows it.
+        let word = turn.map(|turn| own | u32::from((turn + facing) % 4) << 27);
+        let block = if turn.is_some() { pane } else { Block::Air };
         for &cell in cells {
             let pos = self.cell(slot, cell);
             let instance = self.registry.instance_mut(self.world).unwrap();
-            instance.edit(ALICE, pos, block, EditCause::Place).unwrap();
+            let edited = instance.edit_worded(ALICE, pos, block, word, EditCause::Place);
+            edited.unwrap();
         }
         if !stands {
             (self.registry)
@@ -253,15 +273,14 @@ fn is_open(state: DoorState) -> bool {
 /// none.
 #[test]
 fn a_list_reads_as_it_was_written() {
-    let shapes = |cells: Vec<Vec<[i32; 3]>>| {
-        let panes: libretrv_doors::shapes::Panes = cells.into_iter().flatten().collect();
-        panes.shapes()
-    };
-    let some = shapes(vec![
-        door([0, 0, 0]),
-        side_door([15, 197, 13]),
-        boot([4, 60, 9]),
-    ]);
+    let panes = [
+        (door([0, 0, 0]), Axis::Z),
+        (side_door([15, 197, 13]), Axis::X),
+        (boot([4, 60, 9]), Axis::Z),
+    ];
+    let panes = (panes.into_iter())
+        .flat_map(|(cells, axis)| cells.into_iter().map(move |cell| (cell, axis)));
+    let some = panes.collect::<libretrv_doors::shapes::Panes>().shapes();
     assert_eq!(some.len(), 3);
     let list = written(&some);
     assert_eq!(read(&list), Some(some));
@@ -272,11 +291,11 @@ fn a_list_reads_as_it_was_written() {
         read(&list)
     };
     use serde_json::json;
-    assert_eq!(with("/v", json!(2)), None);
+    assert_eq!(with("/v", json!(1)), None, "of before panes were thin");
     assert_eq!(with("/shapes/0/at/0", json!(15)), None, "out of the lot");
     assert_eq!(with("/shapes/0/at/1", json!(-1)), None);
     assert_eq!(with("/shapes/0/rows", json!(vec![3; 17])), None);
-    assert_eq!(read(&json!({"v": 1, "shapes": 7})), None);
+    assert_eq!(read(&json!({"v": 2, "shapes": 7})), None);
 }
 
 /// Each row of the plan's table: one waits, two lead, three lead nowhere, whichever slots they are
@@ -388,6 +407,122 @@ fn a_pair_leads_straight_on_whichever_way_the_lot_faces() {
     }
 }
 
+/// Which way a pane faces is part of it: only those that face alike, side by side, make a shape. It
+/// stays with the build through saves and on lots that face otherwise, and a pane broken and laid
+/// again the other way is another.
+#[test]
+fn a_pane_faces_as_it_was_laid() {
+    for facing in 0..4 {
+        let mut rig = Rig::facing(facing);
+        let (one, other) = ([3, FLOOR, 5], [11, FLOOR + 20, 2]);
+        // There and back is the same way, and a turn across makes a row of sheets edge to edge.
+        rig.turn_to(0, &door(one)[..3], Some(0));
+        rig.turn_to(0, &door(one)[3..], Some(2));
+        rig.turn_to(1, &side_door(other), Some(3));
+        rig.settle();
+        let open = |rig: &Rig| is_open(rig.states(0)[0]) && is_open(rig.states(1)[0]);
+        assert!(open(&rig), "{facing}: {:?}", rig.states(0));
+        let shapes = |rig: &Rig| rig.registry.linked[&rig.alice].links.of(0).to_vec();
+        let laid = shapes(&rig);
+
+        // On every other plot, each a quarter further, saved and read in between.
+        for n in [1, 2, 3, 0] {
+            rig.claim(ALICE, [HOME[0] + 32 * n, HOME[1]]);
+            rig.now += Duration::from_secs(30);
+            rig.registry.tick(rig.now);
+            rig.go(
+                ALICE,
+                Position::new(HOME[0] as f32 + 32.0 * n as f32 - 4.0, 32.0, 520.0),
+            );
+            rig.registry.forget_shapes(rig.alice);
+            rig.settle();
+            assert!(open(&rig), "{facing} on {n}: {:?}", rig.states(0));
+            assert_eq!(shapes(&rig), laid, "{facing} on {n}");
+        }
+
+        let cells = door(one);
+        let cell = &cells[..1];
+        rig.turn_to(0, cell, None);
+        rig.turn_to(0, cell, Some(1));
+        rig.wait(200);
+        let [left] = &rig.doors(0)[..] else {
+            panic!("{:?}", rig.doors(0));
+        };
+        assert_eq!(
+            (left.opening.cells().count(), left.state),
+            (5, DoorState::Waits)
+        );
+        rig.turn_to(0, cell, None);
+        rig.turn_to(0, cell, Some(2));
+        rig.wait(200);
+        assert!(open(&rig), "{facing}");
+        for &cell in &cells {
+            rig.turn_to(0, &[cell], None);
+            rig.turn_to(0, &[cell], Some(1));
+        }
+        rig.wait(200);
+        assert!(rig.states(0).is_empty(), "{facing}");
+    }
+}
+
+/// Two shapes in neighbouring layers are two doorways. Each leads into its own slot, from both
+/// sides, and who came through one is not beyond the other.
+#[test]
+fn doors_one_layer_apart_are_two() {
+    let mut rig = Rig::new();
+    // Both are three high; the one behind is wider, so that no other is like it.
+    let front = door([4, FLOOR, 4]);
+    let behind = |[x, y, z]: [i32; 3]| {
+        let cells = (0..3).flat_map(|along| (0..3).map(move |up| [x + along, y + up, z]));
+        cells.collect::<Vec<_>>()
+    };
+    rig.lay(0, &front);
+    rig.lay(0, &behind([4, FLOOR, 5]));
+    rig.lay(1, &door([8, FLOOR, 8]));
+    rig.lay(2, &behind([2, FLOOR, 9]));
+    rig.settle();
+    assert_eq!(rig.pockets(), [1, 2]);
+    let doors = rig.doors(0);
+    let to = |door: &Door| match door.state {
+        DoorState::Open { to, .. } => to,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(doors.iter().map(to).collect::<Vec<_>>(), [1, 2]);
+    let slot_of = |rig: &Rig| {
+        let at = rig.registry.place_of(ALICE).unwrap().block().unwrap();
+        let build = rig.instance().plots.at(at).unwrap().cornerstone.as_deref();
+        build.unwrap().slot()
+    };
+    for (nth, slot) in [(0, 1), (1, 2)] {
+        // From before both and from behind both: 0.1 beyond this one's own middle on either side.
+        let DoorState::Open { leads, .. } = doors[nth].state else {
+            unreachable!()
+        };
+        for side in [0.1, -0.1] {
+            let [x, y, z] = doors[nth].opening.corner.map(|v| v as f32);
+            let [x, y, z] = leads.place([x + 0.5, y, z + 0.5 + side]);
+            let beyond = Position::new(x, y, z);
+            // By the other's number it is nowhere.
+            let wrong = rig.cross(ALICE, (doors[1 - nth].id, beyond));
+            assert_eq!(wrong, Err(CrossRefusal::Beside), "{nth} {side}");
+            rig.cross(ALICE, (doors[nth].id, beyond)).unwrap();
+            assert_eq!(slot_of(&rig), slot, "{nth} {side}");
+            // In there, neither of the home's is before her.
+            for door in &doors {
+                let again = rig.cross(ALICE, (door.id, beyond));
+                assert_eq!(again, Err(CrossRefusal::Elsewhere));
+            }
+            let back = rig.through(slot, 0);
+            rig.cross(ALICE, back).unwrap();
+            assert_eq!(rig.space(ALICE), Space::World);
+        }
+    }
+    // One broken leaves the other as it is, number and all.
+    rig.turn(0, &front, false);
+    rig.wait(200);
+    assert_eq!(rig.doors(0), doors[1..]);
+}
+
 /// A row without a list is read once and noted, one with a list never; what is laid or broken in a
 /// pocket and in the home is written with the blocks.
 #[test]
@@ -409,13 +544,19 @@ fn a_build_is_read_for_its_shapes_once() {
         .latest(rig.alice, 1)
         .unwrap()
         .unwrap();
-    let saved = (rig.store.cornerstones()).save(rig.alice, 1, None, &row.voxel_blob, None);
-    let revision = saved.unwrap();
-    assert_eq!(known(&mut rig)[&1], (revision, None));
-    rig.registry.forget_shapes(rig.alice);
+    // And with a list of the rules before.
+    let before = serde_json::json!({"v": 1, "shapes": []});
+    for list in [Some(&before), None] {
+        let mut cornerstones = rig.store.cornerstones();
+        let saved = cornerstones.save_read(rig.alice, 1, None, &row.voxel_blob, (None, list));
+        let revision = saved.unwrap();
+        assert_eq!(known(&mut rig)[&1], (revision, list.cloned()));
+        rig.registry.forget_shapes(rig.alice);
+        rig.wait(200);
+        assert_eq!(of(&known(&mut rig), 1), Some(1), "read and noted");
+    }
     rig.lay(0, &door([4, FLOOR, 4]));
     rig.settle();
-    assert_eq!(of(&known(&mut rig), 1), Some(1), "read and noted");
     assert!(is_open(rig.states(0)[0]));
     // A list there is taken at its word, without a look at the blocks.
     let none = written(&[]);
@@ -943,12 +1084,13 @@ fn panes_are_the_owners() {
     // The largest number of panes.
     let most = libretrv_doors::shapes::MOST_PANES as i32;
     let cells = (0..most).map(|n| [n % 16, FLOOR + n / 256, n / 16 % 16]);
-    rig.lay(0, &cells.collect::<Vec<_>>());
+    rig.turn_to(0, &cells.collect::<Vec<_>>(), Some(0));
     let more = rig.cell(0, [0, FLOOR + 20, 0]);
     let refused = edit(&mut rig, ALICE, more, pane, EditCause::Place);
     assert_eq!(refused.unwrap_err(), RejectReason::TooManyPanes);
     rig.wait(40);
-    assert!(rig.states(0).is_empty(), "sixteen thick");
+    // Sixteen sheets of the largest size, one behind the other.
+    assert_eq!(rig.states(0), [DoorState::Many; 16]);
 }
 
 /// The owner is taken to lay the twin, to the place in the other build she is at in this one; the

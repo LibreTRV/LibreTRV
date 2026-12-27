@@ -5,8 +5,8 @@ use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use libretrv_content::kiwi::Cell;
-use libretrv_doors::Opening;
 use libretrv_doors::shapes::Panes;
+use libretrv_doors::{Axis, Opening};
 use libretrv_store::{Aabb, AccountId, OBJECT_ROTATIONS, ObjectId, Store, StoreError, WorldId};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -201,12 +201,49 @@ pub(crate) struct Content {
     pub(crate) panes: Option<Panes>,
 }
 
-/// The portal panes among `voxels`, a build's, in the lot's frame; `None` where there is no such
-/// block ([`BlockCatalog::pane`]).
-pub(crate) fn panes_of(voxels: &BTreeMap<u32, Block>, blocks: &BlockCatalog) -> Option<Panes> {
+/// The portal panes among `voxels`, a build's, in the lot's frame, each facing as its data word of
+/// `words` is turned; `None` where there is no such block ([`BlockCatalog::pane`]).
+pub(crate) fn panes_of(
+    voxels: &BTreeMap<u32, Block>,
+    words: &BTreeMap<u32, u32>,
+    blocks: &BlockCatalog,
+) -> Option<Panes> {
     let pane = Block::Palette(blocks.pane()?);
     let cells = voxels.iter().filter(|(_, block)| **block == pane);
-    Some(cells.filter_map(|(&index, _)| frame_cell(index)).collect())
+    let faced = |(&index, _)| Some((frame_cell(index)?, faces(words.get(&index))));
+    Some(cells.filter_map(faced).collect())
+}
+
+/// The panes of `content` as they stand on a plot that faces `facing`, and whether they are others
+/// than were read of it. An older save doesn't say how it faced: its panes are shown as they were
+/// kept, so on a plot that faces across they go the other way in the lot's frame, into which the
+/// first edit turns them ([`PlacedCornerstone::frame_words`]).
+fn stood(content: &Content, facing: u8) -> (Option<Panes>, bool) {
+    let Some(panes) = &content.panes else {
+        return (None, false);
+    };
+    let kept = |cell: [i32; 3]| {
+        // Below 200 and not below 0.
+        let index = linear_index(cell.map(|v| v as u32), LOT_DIMS);
+        content.lot_words && content.words.contains_key(&index)
+    };
+    if facing.is_multiple_of(2) || panes.iter().all(|(cell, _)| kept(cell)) {
+        return (Some(panes.clone()), false);
+    }
+    let across = |axis| match axis {
+        Axis::X => Axis::Z,
+        Axis::Z => Axis::X,
+    };
+    let turned = panes.iter().map(|(cell, axis)| {
+        let axis = if kept(cell) { axis } else { across(axis) };
+        (cell, axis)
+    });
+    (Some(turned.collect()), true)
+}
+
+/// The way one goes through a pane whose data word is `word`, in the frame that is in.
+fn faces(word: Option<&u32>) -> Axis {
+    Axis::of_turn(word.map_or(0, |word| (word >> TURN_SHIFT & 3) as u8))
 }
 
 /// The cell of the lot's frame at `index` in [`LOT_DIMS`], as [`Panes`] name one.
@@ -811,6 +848,7 @@ impl PlacedCornerstone {
         ids: &EntityIds,
         claimed: Instant,
     ) -> Self {
+        let (panes, panes_changed) = stood(&content, permit.lot().facing);
         let fixtures = content
             .fixtures
             .into_iter()
@@ -832,8 +870,8 @@ impl PlacedCornerstone {
             garden: content.garden,
             upkeep,
             garden_due: i64::MIN,
-            panes: content.panes,
-            panes_changed: false,
+            panes,
+            panes_changed,
             slot: content.settings.slot,
             damageable: content.settings.damageable,
             unsaved: content.unsaved,
@@ -1363,10 +1401,7 @@ impl PlacedCornerstone {
             return false;
         };
         self.frame_words(blocks);
-        let before = self.voxels.insert(index, block);
-        if before.is_some_and(|before| blocks.is_pane(before)) != blocks.is_pane(block) {
-            self.turn_pane(index, blocks.is_pane(block));
-        }
+        self.voxels.insert(index, block);
         self.keep_word(index, block, None, blocks);
         // An edit ends a planted cell and may let a waiting sprout grow (crate::garden).
         self.garden.remove(&index);
@@ -1379,11 +1414,12 @@ impl PlacedCornerstone {
         true
     }
 
-    /// The cell at `index` got a pane, or lost it: its group alone is read again.
+    /// The cell at `index` holds a pane now, however turned, or none: the groups it touches are read
+    /// again and no other.
     fn turn_pane(&mut self, index: u32, laid: bool) {
         if let (Some(panes), Some(cell)) = (&mut self.panes, frame_cell(index)) {
             self.panes_changed |= if laid {
-                panes.lay(cell)
+                panes.lay(cell, faces(self.words.get(&index)))
             } else {
                 panes.take(cell)
             };
@@ -1395,7 +1431,7 @@ impl PlacedCornerstone {
         self.panes.as_ref().map_or_else(Vec::new, Panes::shapes)
     }
 
-    /// Whether a pane was laid or taken since this was last asked.
+    /// Whether a pane was laid, turned or taken since this was last asked.
     pub(crate) fn shapes_changed(&mut self) -> bool {
         std::mem::take(&mut self.panes_changed)
     }
@@ -1444,6 +1480,7 @@ impl PlacedCornerstone {
             Some(word) => _ = self.words.insert(index, word),
             None => _ = self.words.remove(&index),
         }
+        self.turn_pane(index, blocks.is_pane(block));
     }
 
     /// Turns the words of an older save into the lot's frame, as this plot shows them. A block it

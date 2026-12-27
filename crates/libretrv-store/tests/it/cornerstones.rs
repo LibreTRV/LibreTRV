@@ -159,18 +159,28 @@ fn shapes_go_with_the_blocks() {
     assert_eq!(save(&mut store, 0, None, Some(&one)), 3);
     store
         .cornerstones()
-        .set_shapes(account, 4, 2, &two)
+        .set_shapes(account, 4, 2, (None, &two))
         .unwrap();
     // Known already, and a revision that is another's.
     store
         .cornerstones()
-        .set_shapes(account, 4, 2, &one)
+        .set_shapes(account, 4, 2, (None, &one))
         .unwrap();
     store
         .cornerstones()
-        .set_shapes(account, 4, 3, &two)
+        .set_shapes(account, 4, 3, (None, &two))
         .unwrap();
-    assert_eq!(known(&mut store), [(0, 3, Some(one)), (4, 2, Some(two))]);
+    let noted = [(0, 3, Some(one.clone())), (4, 2, Some(two.clone()))];
+    assert_eq!(known(&mut store), noted);
+    // A list that says nothing any more gives way, one that changed meanwhile doesn't.
+    for (was, now) in [(&one, &one), (&two, &one)] {
+        let mut cornerstones = store.cornerstones();
+        cornerstones
+            .set_shapes(account, 4, 2, (Some(was), now))
+            .unwrap();
+        let kept = if was == &two { &one } else { &two };
+        assert_eq!(known(&mut store)[1], (4, 2, Some(kept.clone())));
+    }
     // One who writes blocks and knows nothing of shapes leaves none behind that aren't true.
     (store.cornerstones().save(account, 4, Some(2), &[2], None)).unwrap();
     assert_eq!(known(&mut store)[1], (4, 2, None));

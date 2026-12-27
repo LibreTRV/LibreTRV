@@ -95,7 +95,8 @@ fn every_small_outline_is_read_as_the_rules_say() {
             .collect();
         let slow = slowly(&flat);
         for (axis, at) in [(Axis::Z, [-3, 60, 7]), (Axis::X, [5, 0, -9])] {
-            let panes: Panes = laid(&flat, axis, at).into_iter().collect();
+            let cells = laid(&flat, axis, at).into_iter();
+            let panes: Panes = cells.map(|cell| (cell, axis)).collect();
             assert_eq!(panes.groups.len(), slow.len(), "{flat:?}");
             for (group, expected) in &slow {
                 let cells = laid(group, axis, at);
@@ -131,7 +132,7 @@ fn shape(rows: &[&str], axis: Axis, at: Cell) -> Opening {
             row.map(move |(along, _)| (along as i32, up as i32))
         })
         .collect();
-    read(&laid(&flat, axis, at)).unwrap()
+    read(&laid(&flat, axis, at), axis).unwrap()
 }
 
 const FLAG: [&str; 4] = ["###", "## ", "#  ", "#  "];
@@ -206,59 +207,65 @@ fn a_doorway_leads_straight_on() {
 
 #[test]
 fn each_fault_has_its_name() {
-    let fault = |cells: &[Cell]| read(&cells.iter().copied().collect()).unwrap_err();
-    let layer = |wide, high| (0..wide).flat_map(move |x| (0..high).map(move |y| [x, y, 0]));
-    let block = |[x, y, z]: Cell| {
-        let along = (0..x).flat_map(move |x| (0..y).map(move |y| (x, y)));
-        along
-            .flat_map(move |(x, y)| (0..z).map(move |z| [x, y, z]))
-            .collect::<Vec<_>>()
+    let fault = |cells: &[Cell], axis| read(&cells.iter().copied().collect(), axis).unwrap_err();
+    let sheet = |wide, high, axis| {
+        let flat = (0..wide).flat_map(|along| (0..high).map(move |up| (along, up)));
+        laid(&flat.collect(), axis, [3, 7, -5])
     };
-    assert_eq!(fault(&[[0, 0, 0]]), Fault::Small);
-    assert_eq!(fault(&block([5, 1, 1])), Fault::Small);
-    assert_eq!(fault(&block([1, 5, 1])), Fault::Small);
-    assert_eq!(fault(&block([17, 2, 1])), Fault::Large);
-    assert_eq!(fault(&block([1, 17, 2])), Fault::Large);
-    assert_eq!(fault(&block([3, 1, 4])), Fault::Lying);
-    assert_eq!(fault(&block([3, 3, 2])), Fault::Thick);
-    // Round a corner, and one layer through another.
-    let corner: Vec<Cell> = layer(3, 3)
-        .chain((1..3).flat_map(|z| (0..3).map(move |y| [0, y, z])))
+    for axis in [Axis::X, Axis::Z] {
+        let of = |wide, high| read(&sheet(wide, high, axis), axis).map(|_| ());
+        assert_eq!([of(1, 1), of(5, 1), of(1, 5)], [Err(Fault::Small); 3]);
+        assert_eq!([of(17, 2), of(2, 17)], [Err(Fault::Large); 2]);
+        assert_eq!([of(2, 2), of(16, 16)], [Ok(()); 2]);
+    }
+    let layer = sheet(3, 3, Axis::Z);
+    let ring: Vec<Cell> = (layer.iter().copied())
+        .filter(|cell| *cell != [4, 8, -5])
         .collect();
-    assert_eq!(fault(&corner), Fault::Bent);
-    let cross: Vec<Cell> = layer(3, 3)
-        .chain([[1, 1, 1], [1, 1, -1], [1, 0, 1]])
-        .collect();
-    assert_eq!(fault(&cross), Fault::Bent);
-    let ring: Vec<Cell> = layer(3, 3).filter(|cell| *cell != [1, 1, 0]).collect();
-    assert_eq!(fault(&ring), Fault::Hole);
+    assert_eq!(fault(&ring, Axis::Z), Fault::Hole);
     // Shut in but for a corner, past which one can't get side by side.
-    let leaky: Vec<Cell> = ring
-        .iter()
-        .copied()
-        .filter(|cell| *cell != [0, 0, 0])
+    let leaky: Vec<Cell> = (ring.iter().copied())
+        .filter(|cell| *cell != [3, 7, -5])
         .collect();
-    assert_eq!(fault(&leaky), Fault::Hole);
-    // The largest, on both axes, and a bay open to the top.
-    assert!(read(&block([16, 16, 1]).into_iter().collect()).is_ok());
-    assert!(read(&block([1, 16, 16]).into_iter().collect()).is_ok());
-    let bay = ring.iter().copied().filter(|cell| *cell != [1, 2, 0]);
-    assert!(read(&bay.collect()).is_ok());
+    assert_eq!(fault(&leaky, Axis::Z), Fault::Hole);
+    // A bay open to the top.
+    let bay = ring.iter().copied().filter(|cell| *cell != [4, 9, -5]);
+    assert!(read(&bay.collect(), Axis::Z).is_ok());
 }
 
-/// Panes that touch are one group, those that meet at an edge or a corner two.
+/// Panes that touch side by side in their layer are one group. Those that meet at an edge or a
+/// corner are two, and so are those of the next layer or of the other axis.
 #[test]
 fn touching_shapes_are_one() {
-    let door = |[x, y, z]: Cell| (0..2).flat_map(move |a| (0..2).map(move |u| [x + a, y + u, z]));
-    let count = |other: Cell| {
-        let panes: Panes = door([0, 0, 0]).chain(door(other)).collect();
-        panes.shapes().len()
+    let door = |[x, y, z]: Cell, axis| {
+        let flat = Flat::from([(0, 0), (1, 0), (0, 1), (1, 1)]);
+        let cells = laid(&flat, axis, [x, y, z]).into_iter();
+        cells.map(move |cell| (cell, axis))
     };
-    assert_eq!(count([3, 0, 0]), 2, "a cell between");
-    assert_eq!(count([2, 0, 0]), 1, "one shape, four wide");
-    assert_eq!(count([2, 2, 0]), 2, "at a corner");
-    assert_eq!(count([2, 0, 1]), 2, "at an edge, in the next layer");
-    assert_eq!(count([0, 0, 1]), 0, "two thick");
+    let sizes = |other: Cell, axis| {
+        let both = door([0, 0, 0], Axis::Z).chain(door(other, axis));
+        let panes: Panes = both.collect();
+        let shapes = panes.shapes().into_iter();
+        shapes.map(|shape| shape.mask.size()).collect::<Vec<_>>()
+    };
+    let two = [(2, 2); 2];
+    assert_eq!(sizes([3, 0, 0], Axis::Z), two, "a cell between");
+    assert_eq!(sizes([2, 0, 0], Axis::Z), [(4, 2)]);
+    assert_eq!(sizes([0, 2, 0], Axis::Z), [(2, 4)]);
+    assert_eq!(sizes([2, 2, 0], Axis::Z), two, "at a corner");
+    for layer in [-1, 1, 2] {
+        assert_eq!(sizes([0, 0, layer], Axis::Z), two, "in layer {layer}");
+    }
+    // Round a corner, and both sides of one.
+    assert_eq!(sizes([2, 0, 0], Axis::X), two);
+    assert_eq!(sizes([0, 0, 1], Axis::X), two);
+    // A layer of panes that all face along it is so many columns, each too narrow.
+    let mut panes: Panes = door([0, 0, 0], Axis::Z).collect();
+    for (cell, _) in door([0, 0, 0], Axis::Z) {
+        assert!(panes.lay(cell, Axis::X), "turned");
+    }
+    assert_eq!((panes.len(), panes.shapes()), (4, Vec::new()));
+    assert_eq!(panes.at([1, 1, 0]), Some(Err(Fault::Small)));
 }
 
 /// A build has sixteen shapes at most, the lowest; one more counts when one of them goes.
@@ -266,7 +273,8 @@ fn touching_shapes_are_one() {
 fn a_build_has_so_many_shapes() {
     let doors = (0..20).map(|n| [n % 5 * 3, n / 5 * 3, 0]);
     let door = |[x, y, z]: Cell| (0..2).flat_map(move |a| (0..2).map(move |u| [x + a, y + u, z]));
-    let mut panes: Panes = doors.flat_map(door).collect();
+    let cells = doors.flat_map(door).map(|cell| (cell, Axis::Z));
+    let mut panes: Panes = cells.collect();
     assert_eq!(panes.shapes().len(), MOST_SHAPES);
     let sixteenth = [0, 9, 0];
     assert!(panes.at(sixteenth).unwrap().is_ok());
@@ -283,7 +291,8 @@ fn a_build_has_so_many_shapes() {
     assert!(panes.at([3, 9, 0]).unwrap().is_ok());
 }
 
-/// However panes are laid and taken, the groups are those one finds that looks at them all anew.
+/// However panes are laid, turned and taken, the groups are those one finds that looks at them all
+/// anew, and those the slow way finds in each layer of each axis.
 #[test]
 fn a_change_reads_what_reading_anew_does() {
     let mut seed = 7_u64;
@@ -293,20 +302,45 @@ fn a_change_reads_what_reading_anew_does() {
             .wrapping_add(1_442_695_040_888_963_407);
         (seed >> 33) % sides
     };
+    let (mut turned, mut shapes) = (0, 0);
     for _ in 0..40 {
-        let (mut panes, mut cells) = (Panes::default(), BTreeSet::new());
+        let (mut panes, mut cells) = (Panes::default(), BTreeMap::new());
         for _ in 0..400 {
-            let cell = [dice(5), dice(5), dice(3)].map(|at| at as i32 - 1);
+            let cell = [dice(4), dice(4), dice(4)].map(|at| at as i32 - 1);
             if dice(5) < 3 {
-                assert_eq!(panes.lay(cell), cells.insert(cell));
+                let axis = Axis::of_turn(dice(4) as u8);
+                let before = cells.insert(cell, axis);
+                turned += usize::from(before.is_some_and(|before| before != axis));
+                assert_eq!(panes.lay(cell, axis), before != Some(axis));
             } else {
-                assert_eq!(panes.take(cell), cells.remove(&cell));
+                assert_eq!(panes.take(cell), cells.remove(&cell).is_some());
             }
-            let anew: Panes = cells.iter().copied().collect();
-            assert_eq!((panes.len(), panes.shapes()), (cells.len(), anew.shapes()));
-            for &cell in &cells {
-                assert_eq!(panes.at(cell), anew.at(cell), "{cell:?}");
+            assert!(
+                panes
+                    .iter()
+                    .eq(cells.iter().map(|(&cell, &axis)| (cell, axis)))
+            );
+            let anew: Panes = cells.iter().map(|(&cell, &axis)| (cell, axis)).collect();
+            assert_eq!(panes.shapes(), anew.shapes());
+            for (axis, layer) in [Axis::Z, Axis::X]
+                .into_iter()
+                .flat_map(|axis| (-1..3).map(move |at| (axis, at)))
+            {
+                let (across, along) = axis.across();
+                let flat = cells
+                    .iter()
+                    .filter(|(cell, lies)| **lies == axis && cell[across] == layer);
+                let flat: Flat = flat.map(|(cell, _)| (cell[along], cell[1])).collect();
+                for (group, expected) in slowly(&flat) {
+                    for (at, up) in group {
+                        let mut cell = [layer, up, layer];
+                        cell[along] = at;
+                        assert_eq!(panes.at(cell).unwrap().map(|_| ()), expected, "{cell:?}");
+                        shapes += usize::from(expected.is_ok());
+                    }
+                }
             }
         }
     }
+    assert!(turned > 500 && shapes > 5_000, "{turned} {shapes}");
 }

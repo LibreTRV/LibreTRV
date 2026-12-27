@@ -6007,7 +6007,7 @@ impl Registry {
             );
         }
         Ok(Content {
-            panes: cornerstone::panes_of(&voxels, &self.content.blocks),
+            panes: cornerstone::panes_of(&voxels, &words, &self.content.blocks),
             voxels,
             words,
             lot_words,

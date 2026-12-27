@@ -107,6 +107,12 @@ pub enum Axis {
 }
 
 impl Axis {
+    /// The axis of a pane that is turned by `turns` quarters: a block faces +z unturned, then +x, -z
+    /// and -x, and one goes through a pane the way it faces, or the other way.
+    pub const fn of_turn(turns: u8) -> Self {
+        if turns & 1 == 0 { Self::Z } else { Self::X }
+    }
+
     /// Its place in a [`Place`], and that of the axis along the doorway.
     pub const fn across(self) -> (usize, usize) {
         match self {

@@ -145,7 +145,8 @@ impl Linked {
                 pos,
                 item: bytes::Bytes::from_static(PANE_ITEM.as_bytes()),
                 to: None,
-                tool: 0,
+                // Turned about: one goes through along z as unturned.
+                tool: build::tool_bits(0, 2),
             };
             let session = SessionId(ALICE);
             self.f

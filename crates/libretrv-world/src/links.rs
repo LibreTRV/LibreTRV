@@ -1,5 +1,6 @@
 //! Linked cornerstone slots (`world.linked_slots`): two builds of one owner that hold the same shape
-//! of portal panes, upright and one thick, are joined by a doorway there.
+//! of portal panes are joined by a doorway there. A pane is a thin sheet across its cell, and its
+//! quarter turn says which way: panes side by side that face alike make a shape.
 //!
 //! What is linked follows from the panes alone and is saved nowhere: exactly two of a shape over all
 //! the owner's slots make a pair, of one or of three none leads anywhere. Every saved build carries
@@ -31,7 +32,7 @@ use crate::registry::Registry;
 
 /// The form of the lists written, and the rules they were read by: one of another is read anew from
 /// its build.
-const FORM: u32 = 1;
+const FORM: u32 = 2;
 
 /// How many pockets a call of [`Registry::tend_links`] stands and how many it takes up at most: a
 /// build of the largest takes some 5 ms.
@@ -403,9 +404,9 @@ impl Registry {
             .panes
             .map(|panes| panes.shapes())
             .unwrap_or_default();
-        if let (None, Some(&(revision, None))) = (waits, row) {
-            let list = written(&shapes);
-            let noted = (store.cornerstones()).set_shapes(owner, slot, revision, &list);
+        if let (None, Some((revision, was))) = (waits, row) {
+            let list = (was.as_ref(), &written(&shapes));
+            let noted = (store.cornerstones()).set_shapes(owner, slot, *revision, list);
             if let Err(error) = noted {
                 debug!(account = %owner, slot, %error, "a build's shapes could not be noted");
             }

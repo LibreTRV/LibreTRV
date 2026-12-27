@@ -33,6 +33,13 @@ pub fn is_pane(cell: Cell) -> bool {
     is_pane_material(i64::from(cell.kind), i64::from(cell.data & 0xFF_FFFF))
 }
 
+/// The quarter turns of `cell`, 0 to 3, from +z over +x: the way a pane in it faces. One goes through
+/// a pane that way or the other, so along z for 0 and 2 and along x for 1 and 3.
+#[must_use]
+pub const fn turn(cell: Cell) -> u8 {
+    (cell.data >> 27 & 3) as u8
+}
+
 /// Whether a block of the type `kind` and the value `value` is a pane.
 #[must_use]
 pub const fn is_pane_material(kind: i64, value: i64) -> bool {

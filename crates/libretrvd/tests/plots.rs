@@ -1221,7 +1221,7 @@ fn content_with_panes() -> Arc<libretrv_world::WorldContent> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn linked_slots_over_the_wire() {
     use libretrv_codec::portals::{Cross, Doors, LeavePocket, Shapes, State, TwinHere};
-    use libretrv_content::portals::Portals;
+    use libretrv_content::portals::{PANE, Portals};
 
     let prepare: Prepare = Box::new(|store: &mut Store| {
         // Each slot's build is one door of 2 by 2 panes, as an owner laid it.
@@ -1229,8 +1229,13 @@ async fn linked_slots_over_the_wire() {
         let blocks = &content_with_panes().blocks;
         let pane = Block::Palette(blocks.pane().unwrap());
         for (slot, z) in [(0, 6), (1, 9)] {
-            let cells = [6, 7, 262, 263].map(|at| (at + 16 * z + 256 * 50, pane));
-            let blob = libretrv_world::voxels::encode(LOT_DIMS, &cells.into(), blocks).unwrap();
+            // Each faces along the lot's z, as a build says that knows how it stood.
+            let cells = [6, 7, 262, 263].map(|at| at + 16 * z + 256 * 50);
+            let own = u32::try_from(PANE.flags << 24 | PANE.value).unwrap();
+            let words = cells.map(|at| (at, own)).into();
+            let cells = cells.map(|at| (at, pane)).into();
+            let blob = libretrv_world::voxels::encode_lot(LOT_DIMS, &cells, &words, blocks);
+            let blob = blob.unwrap();
             let mut cornerstones = store.cornerstones();
             cornerstones.save(account, slot, None, &blob, None).unwrap();
         }

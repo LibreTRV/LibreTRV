@@ -1,9 +1,11 @@
 //! Which panes make a doorway: the shapes laid of them in a build, and which of them are alike.
 //!
-//! Panes that touch by their faces are one group. A group is a shape when it stands upright in one
-//! layer, is one pane thick, at least [`LEAST`] cells wide and high and at most [`Mask::EDGE`],
-//! and has no hole. All the cells here are of the build's own frame, whichever way it stands in
-//! the world, or what is alike in two builds would hang on how their lots face.
+//! A pane is a thin upright sheet in the middle of its cell, and has the axis one goes through it
+//! along ([`Axis::of_turn`]). Panes of one axis that touch side by side in one layer are one group;
+//! those of the other axis, or of the layer before or behind, never join it. A group is a shape
+//! when it is at least [`LEAST`] cells wide and high and at most [`Mask::EDGE`], and has no hole.
+//! All the cells and axes here are of the build's own frame, whichever way it stands in the world,
+//! or what is alike in two builds would hang on how their lots face.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -25,32 +27,22 @@ pub enum Fault {
     Small,
     /// More than sixteen wide or high.
     Large,
-    /// It lies on its side: no pane stands on another.
-    Lying,
-    /// It is two or more panes thick somewhere.
-    Thick,
-    /// It goes round a corner, or two of its layers cross.
-    Bent,
     /// Some of its layer is shut in by panes.
     Hole,
     /// It is one more than a build may have ([`MOST_SHAPES`]).
     Many,
 }
 
-/// The faces of a cell.
-const FACES: [Cell; 6] = [
-    [1, 0, 0],
-    [-1, 0, 0],
-    [0, 1, 0],
-    [0, -1, 0],
-    [0, 0, 1],
-    [0, 0, -1],
-];
-
-fn beside([x, y, z]: Cell) -> impl Iterator<Item = Cell> {
-    FACES
+/// The four cells beside `cell` in the layer of a pane of the axis `axis`.
+fn beside(cell: Cell, axis: Axis) -> impl Iterator<Item = Cell> {
+    let (_, along) = axis.across();
+    [(along, 1), (along, -1), (1, 1), (1, -1)]
         .into_iter()
-        .map(move |[dx, dy, dz]| [x + dx, y + dy, z + dz])
+        .map(move |(to, by)| {
+            let mut cell = cell;
+            cell[to] += by;
+            cell
+        })
 }
 
 impl Axis {
@@ -103,38 +95,14 @@ impl Opening {
     }
 }
 
-/// The opening the group `cells` makes, or why it makes none. It is to be one group.
-pub fn read(cells: &BTreeSet<Cell>) -> Result<Opening, Fault> {
-    let least = |axis: usize| {
-        cells
-            .iter()
-            .map(|cell| cell[axis])
-            .min()
-            .unwrap_or_default()
-    };
-    let most = |axis: usize| {
-        cells
-            .iter()
-            .map(|cell| cell[axis])
-            .max()
-            .unwrap_or_default()
-    };
-    let low = [0, 1, 2].map(least);
-    let size = [0, 1, 2].map(|axis| most(axis) - low[axis] + 1);
-    let axis = match size {
-        [_, _, 1] => Axis::Z,
-        [1, _, _] => Axis::X,
-        [_, 1, _] => return Err(Fault::Lying),
-        _ => {
-            let square = |&[x, y, z]: &Cell| {
-                let others = [[x + 1, y, z], [x, y, z + 1], [x + 1, y, z + 1]];
-                others.iter().all(|cell| cells.contains(cell))
-            };
-            let thick = cells.iter().any(square);
-            return Err(if thick { Fault::Thick } else { Fault::Bent });
-        }
-    };
+/// The opening that the group `cells` of panes of the axis `axis` makes, or why it makes none. It is
+/// to be one group.
+pub fn read(cells: &BTreeSet<Cell>, axis: Axis) -> Result<Opening, Fault> {
+    let least = |axis: usize| cells.iter().map(|cell| cell[axis]).min();
+    let most = |axis: usize| cells.iter().map(|cell| cell[axis]).max();
+    let low = [0, 1, 2].map(|axis| least(axis).unwrap_or_default());
     let (_, along) = axis.across();
+    let size = [0, 1, 2].map(|axis| most(axis).unwrap_or_default() - low[axis] + 1);
     let (wide, high) = (size[along], size[1]);
     if wide > Mask::EDGE || high > Mask::EDGE {
         return Err(Fault::Large);
@@ -193,33 +161,34 @@ type Group = u32;
 /// groups it touches again and no other.
 #[derive(Debug, Default, Clone)]
 pub struct Panes {
-    group_of: BTreeMap<Cell, Group>,
+    /// The axis and the group of each.
+    panes: BTreeMap<Cell, (Axis, Group)>,
     groups: BTreeMap<Group, (BTreeSet<Cell>, Result<Opening, Fault>)>,
     /// The number of the next group.
     next: Group,
 }
 
-impl FromIterator<Cell> for Panes {
-    fn from_iter<I: IntoIterator<Item = Cell>>(cells: I) -> Self {
+impl FromIterator<(Cell, Axis)> for Panes {
+    fn from_iter<I: IntoIterator<Item = (Cell, Axis)>>(cells: I) -> Self {
         let mut panes = Self::default();
-        let mut left: BTreeSet<Cell> = cells.into_iter().collect();
-        while let Some(first) = left.first().copied() {
-            let group = grown(first, |cell| left.contains(&cell));
+        let mut left: BTreeMap<Cell, Axis> = cells.into_iter().collect();
+        while let Some((&first, &axis)) = left.first_key_value() {
+            let group = grown(first, axis, |cell| left.get(&cell) == Some(&axis));
             for cell in &group {
                 left.remove(cell);
             }
-            panes.add(group);
+            panes.add(group, axis);
         }
         panes
     }
 }
 
-/// The group of `first` among the cells that `is_pane`.
-fn grown(first: Cell, is_pane: impl Fn(Cell) -> bool) -> BTreeSet<Cell> {
+/// The group of `first`, a pane of the axis `axis`, among the cells that `is_like` it.
+fn grown(first: Cell, axis: Axis, is_like: impl Fn(Cell) -> bool) -> BTreeSet<Cell> {
     let mut group = BTreeSet::from([first]);
     let mut next = VecDeque::from([first]);
     while let Some(cell) = next.pop_front() {
-        for cell in beside(cell).filter(|&cell| is_pane(cell)) {
+        for cell in beside(cell, axis).filter(|&cell| is_like(cell)) {
             if group.insert(cell) {
                 next.push_back(cell);
             }
@@ -230,24 +199,29 @@ fn grown(first: Cell, is_pane: impl Fn(Cell) -> bool) -> BTreeSet<Cell> {
 
 impl Panes {
     pub fn is_empty(&self) -> bool {
-        self.group_of.is_empty()
+        self.panes.is_empty()
     }
 
     /// How many panes there are.
     pub fn len(&self) -> usize {
-        self.group_of.len()
+        self.panes.len()
     }
 
     pub fn has(&self, cell: Cell) -> bool {
-        self.group_of.contains_key(&cell)
+        self.panes.contains_key(&cell)
     }
 
-    fn add(&mut self, group: BTreeSet<Cell>) {
+    /// Every pane with its axis, by its cell.
+    pub fn iter(&self) -> impl Iterator<Item = (Cell, Axis)> + '_ {
+        self.panes.iter().map(|(&cell, &(axis, _))| (cell, axis))
+    }
+
+    fn add(&mut self, group: BTreeSet<Cell>, axis: Axis) {
         let number = self.next;
         self.next += 1;
-        self.group_of
-            .extend(group.iter().map(|&cell| (cell, number)));
-        let read = read(&group);
+        let panes = group.iter().map(|&cell| (cell, (axis, number)));
+        self.panes.extend(panes);
+        let read = read(&group, axis);
         self.groups.insert(number, (group, read));
     }
 
@@ -257,41 +231,46 @@ impl Panes {
             .remove(&number)
             .unwrap_or((BTreeSet::new(), Err(Fault::Small)));
         for cell in &cells {
-            self.group_of.remove(cell);
+            self.panes.remove(cell);
         }
         cells
     }
 
-    /// A pane is laid at `cell`; whether there was none.
-    pub fn lay(&mut self, cell: Cell) -> bool {
-        if self.has(cell) {
-            return false;
+    /// A pane of the axis `axis` is at `cell` from now on; whether there was none, or one of the
+    /// other axis.
+    pub fn lay(&mut self, cell: Cell, axis: Axis) -> bool {
+        match self.panes.get(&cell) {
+            Some(&(lies, _)) if lies == axis => return false,
+            Some(_) => _ = self.take(cell),
+            None => {}
         }
-        let touched: BTreeSet<Group> = beside(cell)
-            .filter_map(|cell| self.group_of.get(&cell).copied())
+        let like = beside(cell, axis).filter_map(|cell| self.panes.get(&cell));
+        let touched: BTreeSet<Group> = like
+            .filter(|(lies, _)| *lies == axis)
+            .map(|&(_, number)| number)
             .collect();
         let mut group = BTreeSet::from([cell]);
         for number in touched {
             group.append(&mut self.drop_group(number));
         }
-        self.add(group);
+        self.add(group, axis);
         true
     }
 
     /// The pane at `cell` is taken; whether there was one.
     pub fn take(&mut self, cell: Cell) -> bool {
-        let Some(&number) = self.group_of.get(&cell) else {
+        let Some(&(axis, number)) = self.panes.get(&cell) else {
             return false;
         };
         let mut left = self.drop_group(number);
         left.remove(&cell);
-        for cell in beside(cell) {
+        for cell in beside(cell, axis) {
             if left.contains(&cell) {
-                let group = grown(cell, |cell| left.contains(&cell));
+                let group = grown(cell, axis, |cell| left.contains(&cell));
                 for cell in &group {
                     left.remove(cell);
                 }
-                self.add(group);
+                self.add(group, axis);
             }
         }
         true
@@ -310,7 +289,8 @@ impl Panes {
 
     /// What the group of the pane at `cell` is: a shape, or why it is none. `None` without a pane.
     pub fn at(&self, cell: Cell) -> Option<Result<Opening, Fault>> {
-        let (_, read) = self.groups.get(self.group_of.get(&cell)?)?;
+        let (_, number) = self.panes.get(&cell)?;
+        let (_, read) = self.groups.get(number)?;
         Some(read.and_then(|opening| {
             let counts = (self.groups.len() <= MOST_SHAPES) || self.shapes().contains(&opening);
             if counts {

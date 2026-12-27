@@ -13,8 +13,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use libretrv_content::portals::PANE;
-use libretrv_doors::Opening;
 use libretrv_doors::shapes::Panes;
+use libretrv_doors::{Axis, Opening};
 use libretrv_store::{Aabb, AccountId, Actor, Store, WorldId, WorldKind};
 
 use super::*;
@@ -74,8 +74,11 @@ impl Build {
     /// The shapes its panes make, read anew from every cell.
     fn shapes(&self, pane: Block) -> Vec<Opening> {
         let cells = self.cells.iter().filter(|(_, (block, _))| *block == pane);
-        let panes: Panes = cells.map(|(at, _)| at.map(|v| v as i32)).collect();
-        panes.shapes()
+        let faced = |(at, (_, turns)): (&At, &(Block, u8))| {
+            let axis = if turns % 2 == 0 { Axis::Z } else { Axis::X };
+            (at.map(|v| v as i32), axis)
+        };
+        cells.map(faced).collect::<Panes>().shapes()
     }
 
     /// The block it shows at `at`.
@@ -198,10 +201,24 @@ const SPOTS: [At; 4] = [
 /// How many kinds of shapes there are.
 const KINDS: usize = 8;
 
-/// The shapes, by the cells along them and up, each along x or along z as one sees it from there: a
-/// door, a boot and its mirror image, a wide one, a tall one, a T, a step and an arch.
-fn shape(kind: usize, along_z: bool) -> Vec<At> {
-    let flat: &[(u32, u32)] = match kind {
+/// A shape laid in a spot.
+#[derive(Clone, Copy, Debug)]
+struct Laid {
+    kind: usize,
+    /// Whether its cells run along z, else along x.
+    along_z: bool,
+    /// Which of the spot's three layers across that it is in.
+    layer: u32,
+    /// How each pane is turned from the way that makes them one: 0, 2 the other way round, or 1
+    /// across, which makes them no shape.
+    turned: u8,
+}
+
+/// The cells of `laid` in its spot, each with its quarter turns. The shapes, by the cells along them
+/// and up as one sees them from the fixed side: a door, a boot and its mirror image, a wide one, a
+/// tall one, a T, a step and an arch.
+fn shape(laid: Laid) -> BTreeMap<At, u8> {
+    let flat: &[(u32, u32)] = match laid.kind {
         0 => &[(0, 0), (1, 0), (0, 1), (1, 1)],
         1 => &[(0, 0), (1, 0), (0, 1)],
         2 => &[(0, 0), (1, 0), (1, 1)],
@@ -211,9 +228,10 @@ fn shape(kind: usize, along_z: bool) -> Vec<At> {
         6 => &[(0, 0), (1, 0), (1, 1), (2, 1)],
         _ => &[(0, 0), (2, 0), (0, 1), (1, 1), (2, 1)],
     };
-    let cell = |&(along, up): &(u32, u32)| match along_z {
-        false => [along, up, 0],
-        true => [0, up, 2 - along],
+    let turns = (u8::from(laid.along_z) + laid.turned) % 4;
+    let cell = |&(along, up): &(u32, u32)| match laid.along_z {
+        false => ([along, up, laid.layer], turns),
+        true => ([laid.layer, up, 2 - along], turns),
     };
     flat.iter().map(cell).collect()
 }
@@ -335,12 +353,14 @@ enum Step {
     },
     Crash,
     Restart,
-    /// `who` has a spot of its build of `slot` hold this shape of panes and nothing else, or none.
+    /// `who` has a spot of its build of `slot` hold this shape of panes, or none; and nothing else
+    /// but where it is laid `beside` what is there.
     Lay {
         who: usize,
         slot: usize,
         spot: usize,
-        shape: Option<(usize, bool)>,
+        shape: Option<Laid>,
+        beside: bool,
     },
     /// `who` breaks one pane of its build of `slot`, the `nth`.
     Break {
@@ -394,7 +414,7 @@ struct Row {
 }
 
 /// What a row is there for: one in which it never came about proves nothing.
-const TOLD: [&str; 20] = [
+const TOLD: [&str; 22] = [
     "an owner leaves with pockets standing",
     "a slot that was a pocket stands in the other world next",
     "a pocket's save fails",
@@ -415,6 +435,8 @@ const TOLD: [&str; 20] = [
     "a third shape keeps a pair closed",
     "a door leads back into its own slot",
     "an owner is taken to lay a twin",
+    "a pane is turned the other way in its cell",
+    "shapes stand a layer apart",
 ];
 
 /// Three registries over one database, each with a connection of its own: two that hold a world
@@ -582,7 +604,13 @@ impl Row {
                     who,
                     slot,
                     spot: dice.below(SPOTS.len()),
-                    shape: (dice.below(4) != 0).then(|| (dice.below(KINDS), dice.below(2) == 0)),
+                    shape: (dice.below(4) != 0).then(|| Laid {
+                        kind: dice.below(KINDS),
+                        along_z: dice.below(2) == 0,
+                        layer: dice.below(3) as u32,
+                        turned: [0, 0, 0, 2, 2, 2, 1][dice.below(7)],
+                    }),
+                    beside: dice.below(3) == 0,
                 },
                 7 => Step::Break {
                     who,
@@ -976,7 +1004,8 @@ impl Row {
                 slot,
                 spot,
                 shape,
-            } => self.lay(who, slot, spot, shape),
+                beside,
+            } => self.lay(who, slot, spot, (shape, beside)),
             Step::Break { who, slot, nth } => {
                 let pane = self.pane();
                 let build = self.owners[who].slots[slot].build();
@@ -1006,20 +1035,36 @@ impl Row {
         self.threads[world].instance(self.worlds[world]).unwrap()
     }
 
-    fn lay(&mut self, who: usize, slot: usize, spot: usize, wanted: Option<(usize, bool)>) {
-        if self.lot(who, slot).is_none() {
+    fn lay(&mut self, who: usize, slot: usize, spot: usize, (laid, beside): (Option<Laid>, bool)) {
+        let Some((_, spec)) = self.lot(who, slot) else {
             return;
-        }
-        let cells = wanted.map_or_else(Vec::new, |(kind, along_z)| shape(kind, along_z));
+        };
+        let cells = laid.map_or_else(BTreeMap::new, shape);
         let pane = self.pane();
+        let air = (Block::Air, 0);
         for n in 0..27 {
             let local = [n % 3, n / 3 % 3, n / 9];
             let at = [0, 1, 2].map(|axis| SPOTS[spot][axis] + local[axis]);
-            let is_pane = self.owners[who].slots[slot].build().block(at) == pane;
-            match (is_pane, cells.contains(&local)) {
-                (true, false) => self.edit(who, (who, slot), at, (Block::Air, 0)),
-                (false, true) => self.edit(who, (who, slot), at, (pane, 0)),
-                _ => {}
+            let build = self.owners[who].slots[slot].build();
+            let lies = build.cells.get(&at).filter(|(block, _)| *block == pane);
+            let lies = lies.map(|(_, turns)| *turns);
+            let wanted = cells.get(&local).copied();
+            if lies == wanted || (beside && wanted.is_none()) {
+                continue;
+            }
+            if let (Some(lies), Some(wanted)) = (lies, wanted)
+                && lies % 2 != wanted % 2
+                && self.owners[who].world.is_some()
+            {
+                self.tells("a pane is turned the other way in its cell");
+            }
+            if lies.is_some() {
+                self.edit(who, (who, slot), at, air);
+            }
+            if let Some(turns) = wanted {
+                // As the world sees it.
+                let turns = (turns + spec.facing) % 4;
+                self.edit(who, (who, slot), at, (pane, turns));
             }
         }
     }
@@ -1402,6 +1447,19 @@ impl Row {
                     .collect();
                 let doors = instance.doors_on(spec.origin);
                 assert_eq!(doors.len(), own.len(), "{who}'s {slot}");
+                let cells: BTreeSet<[i32; 3]> = own.iter().flat_map(Opening::cells).collect();
+                let has_behind = |shape: &Opening| {
+                    let (across, _) = shape.axis.across();
+                    let behind = shape.cells().filter(|cell| {
+                        let mut cell = *cell;
+                        cell[across] += 1;
+                        cells.contains(&cell)
+                    });
+                    behind.count() > 1
+                };
+                if own.iter().any(has_behind) {
+                    told.push("shapes stand a layer apart");
+                }
                 for (door, shape) in doors.iter().zip(own) {
                     let key = (who, slot, shape.corner);
                     let to_world = |spec: &PlotSpec, cell: [i32; 3]| {
