@@ -73,6 +73,7 @@ const MIGRATIONS: &[Migration] = &[
     migration!(49, "0049_board_scores_by_account.sql"),
     migration!(50, "0050_object_tilts.sql"),
     migration!(51, "0051_cornerstone_slot_five.sql"),
+    migration!(52, "0052_cornerstone_shapes.sql"),
 ];
 
 /// Schema version produced by the newest embedded migration.
@@ -321,7 +322,7 @@ mod tests {
         assert!(turned.iter().all(|&(_, tilt)| tilt == 0));
     }
 
-    /// Version 51 keeps every revision and name of the four slots there were, and takes a fifth.
+    /// Versions 51 and 52 keep every revision and name of the four slots there were, and takes a fifth.
     #[test]
     fn old_cornerstones_keep_their_slots() {
         let mut conn = Connection::open_in_memory().unwrap();
@@ -384,7 +385,15 @@ mod tests {
             "the old version has four"
         );
         assert_eq!(run(&mut conn).unwrap(), latest_version());
-        assert_eq!(tables.map(|table| all(&conn, table)), before);
+        // Version 52 adds what nobody has read of them yet, their shapes.
+        let mut after = tables.map(|table| all(&conn, table));
+        let shapes = after[0].iter_mut().map(|row| row.pop().unwrap());
+        assert!(
+            shapes
+                .into_iter()
+                .all(|shapes| shapes == rusqlite::types::Value::Null)
+        );
+        assert_eq!(after, before);
         let left: i64 = conn
             .query_row(
                 "SELECT count(*) FROM sqlite_schema WHERE name LIKE '%before%'",

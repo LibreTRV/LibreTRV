@@ -3,7 +3,7 @@
 use std::num::NonZeroU32;
 
 use libretrv_store::{ApplyMode, ImportKind, StagedRow, Store, StoreOptions};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::common::*;
 
@@ -128,6 +128,52 @@ fn slots_keep_own_revisions() {
     store.cornerstones().set_name(account, 3, None).unwrap();
     let names = store.cornerstones().names(account).unwrap();
     assert_eq!(names, [(2, "Castle".to_owned())].into());
+}
+
+/// The shapes of a build's panes are written with its blocks, over a revision or as a new one, and
+/// nobody's who writes none; the newest of each slot are read, and noted once.
+#[test]
+fn shapes_go_with_the_blocks() {
+    let mut store = store_keeping(3);
+    let account = store.accounts().allow(admin(), GLYPH_ID, None).unwrap().id;
+    let known = |store: &mut Store| -> Vec<(u8, u32, Option<Value>)> {
+        let shapes = store.cornerstones().shapes(account).unwrap().into_iter();
+        shapes
+            .map(|(slot, (revision, shapes))| (slot, revision, shapes))
+            .collect()
+    };
+    assert_eq!(known(&mut store), []);
+    let (one, two) = (
+        json!({"v": 1, "shapes": []}),
+        json!({"v": 1, "shapes": [7]}),
+    );
+    let save = |store: &mut Store, slot, over, shapes: Option<&Value>| {
+        let mut cornerstones = store.cornerstones();
+        let saved = cornerstones.save_read(account, slot, over, &[1], (None, shapes));
+        saved.unwrap()
+    };
+    assert_eq!(save(&mut store, 0, None, Some(&one)), 1);
+    assert_eq!(save(&mut store, 4, None, None), 2);
+    assert_eq!(known(&mut store), [(0, 1, Some(one.clone())), (4, 2, None)]);
+    assert_eq!(save(&mut store, 0, Some(1), Some(&two)), 1);
+    assert_eq!(save(&mut store, 0, None, Some(&one)), 3);
+    store
+        .cornerstones()
+        .set_shapes(account, 4, 2, &two)
+        .unwrap();
+    // Known already, and a revision that is another's.
+    store
+        .cornerstones()
+        .set_shapes(account, 4, 2, &one)
+        .unwrap();
+    store
+        .cornerstones()
+        .set_shapes(account, 4, 3, &two)
+        .unwrap();
+    assert_eq!(known(&mut store), [(0, 3, Some(one)), (4, 2, Some(two))]);
+    // One who writes blocks and knows nothing of shapes leaves none behind that aren't true.
+    (store.cornerstones().save(account, 4, Some(2), &[2], None)).unwrap();
+    assert_eq!(known(&mut store)[1], (4, 2, None));
 }
 
 #[test]

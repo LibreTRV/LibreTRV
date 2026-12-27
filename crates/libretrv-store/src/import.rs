@@ -687,7 +687,7 @@ fn execute(
                             account,
                             0,
                             &staged.voxel_blob,
-                            staged.fixtures.as_ref(),
+                            (staged.fixtures.as_ref(), None),
                             None,
                         )?;
                         report.cornerstone_revision = Some(revision);

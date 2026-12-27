@@ -91,21 +91,22 @@ pub(crate) fn latest(
 }
 
 /// Writes a new revision (`max + 1`) of `slot` and, when `keep` is given, prunes all but the
-/// slot's newest `keep` revisions. Returns the new revision number.
+/// slot's newest `keep` revisions. Its fixtures and the shapes of its panes go with the blocks.
+/// Returns the new revision number.
 pub(crate) fn insert_revision(
     conn: &Connection,
     account: AccountId,
     slot: u8,
     voxel_blob: &[u8],
-    fixtures: Option<&Value>,
+    (fixtures, shapes): (Option<&Value>, Option<&Value>),
     keep: Option<NonZeroU32>,
 ) -> Result<u32> {
     let revision: u32 = conn
         .query_row(
-            "INSERT INTO cornerstones (account_id, revision, slot, voxel_blob, fixtures_json, saved_at)
-             VALUES (?1, (SELECT coalesce(max(revision), 0) + 1 FROM cornerstones WHERE account_id = ?1), ?2, ?3, ?4, ?5)
+            "INSERT INTO cornerstones (account_id, revision, slot, voxel_blob, fixtures_json, saved_at, shapes)
+             VALUES (?1, (SELECT coalesce(max(revision), 0) + 1 FROM cornerstones WHERE account_id = ?1), ?2, ?3, ?4, ?5, ?6)
              RETURNING revision",
-            params![account, slot, voxel_blob, json_param(fixtures), Ts(ts::now())],
+            params![account, slot, voxel_blob, json_param(fixtures), Ts(ts::now()), json_param(shapes)],
             |row| row.get(0),
         )
         .map_err(|err| map_account_fk(err, account))?;
@@ -128,10 +129,7 @@ pub struct Cornerstones<'s> {
 }
 
 impl Cornerstones<'_> {
-    /// Saves the account's cornerstone of `slot`. It saves over that slot's revision `over` in
-    /// place when one is given and still kept (libretrv-world: a claim's later saves). Else it
-    /// saves a new revision, pruning the slot's revisions beyond the configured retention in the
-    /// same transaction.
+    /// [`Cornerstones::save_read`] of a build whose shapes nobody has read.
     pub fn save(
         &mut self,
         account: AccountId,
@@ -140,12 +138,28 @@ impl Cornerstones<'_> {
         voxel_blob: &[u8],
         fixtures: Option<&Value>,
     ) -> Result<u32> {
+        self.save_read(account, slot, over, voxel_blob, (fixtures, None))
+    }
+
+    /// Saves the account's cornerstone of `slot`. It saves over that slot's revision `over` in
+    /// place when one is given and still kept (libretrv-world: a claim's later saves). Else it
+    /// saves a new revision, pruning the slot's revisions beyond the configured retention in the
+    /// same transaction. The `shapes` its panes make go with its blocks in one statement
+    /// ([`Cornerstones::shapes`]), `None` where they weren't read.
+    pub fn save_read(
+        &mut self,
+        account: AccountId,
+        slot: u8,
+        over: Option<u32>,
+        voxel_blob: &[u8],
+        (fixtures, shapes): (Option<&Value>, Option<&Value>),
+    ) -> Result<u32> {
         let keep = self.store.options.cornerstone_revisions_kept;
         let tx = self.store.conn.transaction()?;
         let mut written = None;
         if let Some(revision) = over {
             let updated = tx.execute(
-                "UPDATE cornerstones SET voxel_blob = ?4, fixtures_json = ?5, saved_at = ?6
+                "UPDATE cornerstones SET voxel_blob = ?4, fixtures_json = ?5, saved_at = ?6, shapes = ?7
                  WHERE account_id = ?1 AND slot = ?2 AND revision = ?3",
                 params![
                     account,
@@ -153,14 +167,18 @@ impl Cornerstones<'_> {
                     revision,
                     voxel_blob,
                     json_param(fixtures),
-                    Ts(ts::now())
+                    Ts(ts::now()),
+                    json_param(shapes)
                 ],
             )?;
             written = (updated == 1).then_some(revision);
         }
         let revision = match written {
             Some(revision) => revision,
-            None => insert_revision(&tx, account, slot, voxel_blob, fixtures, Some(keep))?,
+            None => {
+                let extra = (fixtures, shapes);
+                insert_revision(&tx, account, slot, voxel_blob, extra, Some(keep))?
+            }
         };
         tx.commit()?;
         Ok(revision)
@@ -179,7 +197,7 @@ impl Cornerstones<'_> {
         note: &str,
     ) -> Result<u32> {
         let tx = self.store.conn.transaction()?;
-        let revision = insert_revision(&tx, account, slot, voxel_blob, fixtures, None)?;
+        let revision = insert_revision(&tx, account, slot, voxel_blob, (fixtures, None), None)?;
         let note = format!("slot {slot}, revision {revision}; {note}");
         let record = AuditRecord {
             action: "cornerstone.import",
@@ -212,7 +230,8 @@ impl Cornerstones<'_> {
         let revision = if saved {
             None
         } else {
-            let revision = insert_revision(&tx, account, slot, voxel_blob, fixtures, None)?;
+            let extra = (fixtures, None);
+            let revision = insert_revision(&tx, account, slot, voxel_blob, extra, None)?;
             let note = format!("slot {slot}, revision {revision}; {note}");
             let record = AuditRecord {
                 action: "cornerstone.import",
@@ -268,6 +287,38 @@ impl Cornerstones<'_> {
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(revisions)
+    }
+
+    /// The shapes the panes of each slot's newest revision make, by slot, with that revision and
+    /// without reading a build; `None` for a revision nobody has read them of.
+    pub fn shapes(&self, account: AccountId) -> Result<BTreeMap<u8, (u32, Option<Value>)>> {
+        let mut stmt = self.store.conn.prepare_cached(
+            "SELECT slot, revision, shapes FROM cornerstones AS kept
+             WHERE account_id = ?1 AND revision =
+                 (SELECT max(revision) FROM cornerstones WHERE account_id = ?1 AND slot = kept.slot)",
+        )?;
+        let shapes = stmt
+            .query_map([account], |row| {
+                Ok((row.get(0)?, (row.get(1)?, json_column(row, 2)?)))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(shapes)
+    }
+
+    /// Notes the `shapes` read of `slot`'s `revision`, unless they are known already.
+    pub fn set_shapes(
+        &mut self,
+        account: AccountId,
+        slot: u8,
+        revision: u32,
+        shapes: &Value,
+    ) -> Result<()> {
+        self.store.conn.execute(
+            "UPDATE cornerstones SET shapes = ?4
+             WHERE account_id = ?1 AND slot = ?2 AND revision = ?3 AND shapes IS NULL",
+            params![account, slot, revision, json_param(Some(shapes))],
+        )?;
+        Ok(())
     }
 
     /// The names of the account's named slots, by slot.
