@@ -178,22 +178,19 @@ impl WorldHost {
 
     /// An admin's word has `session`'s player go through the open doorway `door`: it is put before
     /// it, on whichever side it can stand, and goes through. Its own client, if it has one, is sent
-    /// where it comes out. Nothing where there is no such doorway, or its client knows no portals.
-    pub(super) fn walk_through(&mut self, session: SessionId, door: u32) {
+    /// where it comes out. `None` where there is no such doorway, or its client knows no portals.
+    pub(super) fn walk_through(&mut self, session: SessionId, door: u32) -> Option<()> {
         let now = Instant::now();
-        let Some((before, beyond)) = self.registry.steps_through(session, door) else {
-            return;
-        };
+        let knows = self.registry.knows_portals(session);
+        let (before, beyond) = (self.registry.steps_through(session, door)).filter(|_| knows)?;
         // Into the doorway's space first, where it isn't there yet.
-        let Ok(events) = self.registry.stand_before(session, before, now) else {
-            return;
-        };
+        let events = self.registry.stand_before(session, before, now).ok()?;
         self.bring(session, before, events);
         let how = (beyond, Rotation::default(), [0.0; 3]);
-        if let Ok(events) = self.registry.cross(session, door, how, now) {
-            self.put_beyond(session, beyond.to_array(), now);
-            self.bring(session, beyond, events);
-        }
+        let events = self.registry.cross(session, door, how, now).ok()?;
+        self.put_beyond(session, beyond.to_array(), now);
+        self.bring(session, beyond, events);
+        Some(())
     }
 }
 

@@ -2,9 +2,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use libretrv_content::portals::{PANE, PANE_ITEM};
-use libretrv_content::tables::{PlaceableItem, PlaceableItems};
+use libretrv_content::tables::{PlaceableItem, PlaceableItems, PlacementMaterial};
 use libretrv_doors::Place;
-use libretrv_store::Aabb;
+use libretrv_store::{Aabb, Actor};
 
 use super::*;
 use crate::block::{Block, BlockCatalog, BlockId};
@@ -304,15 +304,17 @@ fn exactly_two_of_a_shape_are_linked() {
         assert_eq!(rig.states(slot), [DoorState::Many]);
         assert_eq!(rig.doors(slot)[0].alike, [0, 1, 3]);
     }
-    // It goes again, and the pair is one again.
+    // It goes again, and the pair is one again: not at once, so soon after the last change.
     rig.turn(3, &door(one)[..2], false);
     rig.wait(40);
+    assert_eq!(rig.states(0), [DoorState::Many]);
+    rig.wait(160);
     assert!(is_open(rig.states(0)[0]));
 
     // Two in one slot lead to each other, in the home and in a pocket.
     rig.lay(0, &boot([2, FLOOR, 1]));
     rig.lay(0, &boot([10, FLOOR, 1]));
-    rig.wait(40);
+    rig.wait(200);
     let loops: Vec<DoorState> = rig.states(0);
     let to = |state: &DoorState| match state {
         DoorState::Open { to, .. } => *to,
@@ -509,6 +511,20 @@ fn pockets_come_and_go_by_who_is_near() {
     rig.wait(2_000);
     assert!(rig.pockets().is_empty());
     assert_eq!(rig.states(0), [DoorState::Coming { to: 1 }]);
+    // One taken up and stood anew has its whole time again.
+    let stand = |rig: &mut Rig| {
+        let stood = (rig.registry).stand_pocket(&mut rig.store, alice, 1, rig.now);
+        stood.unwrap();
+    };
+    stand(&mut rig);
+    rig.wait(200);
+    rig.wait(299_000);
+    (rig.registry)
+        .close_pocket(&mut rig.store, alice, 1)
+        .unwrap();
+    stand(&mut rig);
+    rig.wait(299_000);
+    assert_eq!(rig.pockets(), [1]);
 }
 
 /// With the last way home broken off, guests are put out after 30 seconds; the owner stays, and
@@ -610,6 +626,22 @@ fn doors_go_with_their_builds() {
         (rig.states(0), rig.pockets()),
         (vec![DoorState::Waits], vec![])
     );
+
+    // Another build on the pocket's lot, before anybody looked at what is linked again: the door at
+    // home still says where it led, and leads nowhere.
+    let (mut rig, _) = linked();
+    let (alice, now) = (rig.alice, rig.now);
+    let lot = |rig: &Rig, slot| rig.instance().plots.of(alice, slot).unwrap().spec.origin;
+    let (through, was) = (rig.through(0, 0), lot(&rig, 1));
+    let events = rig.registry.close_pocket(&mut rig.store, alice, 1).unwrap();
+    // Who looked in is told of no doors on the lot any more.
+    let none = |out: &Outgoing| matches!(&out.event, WorldEvent::Doors { lot, doors } if *lot == was && doors.is_empty());
+    assert!(events.iter().any(|out| none(out) && out.to == ALICE));
+    (rig.registry)
+        .stand_pocket(&mut rig.store, alice, 2, now)
+        .unwrap();
+    assert_eq!(lot(&rig, 2), was);
+    assert_eq!(rig.cross(ALICE, through), Err(CrossRefusal::Closed));
 
     let (mut rig, through) = linked();
     let left = rig.registry.leave(&mut rig.store, ALICE).unwrap();
@@ -768,6 +800,114 @@ fn one_looks_through_an_open_door() {
     // He comes out while she is off: she is shown him, and that he came through.
     let events = rig.cross(BOB, out).unwrap();
     assert_eq!(told(&events, ALICE, bob), ["there", "crosses"]);
+
+    // A pane broken and laid again sends her nothing anew; with it gone she looks in for two
+    // seconds more.
+    rig.go(ALICE, rig.before_home());
+    let events = rig.wait(200);
+    assert_eq!(looks(&events, ALICE), [vec![lot]]);
+    for lays in [false, true, false] {
+        rig.turn(0, &cells[..1], lays);
+        let events = rig.wait(200);
+        assert_eq!(is_open(rig.states(1)[0]), lays);
+        assert!(looks(&events, ALICE).is_empty());
+    }
+    rig.wait(1_600);
+    assert_eq!(rig.instance().player_state(ALICE).unwrap().looks.len(), 1);
+    let events = rig.wait(400);
+    assert_eq!(looks(&events, ALICE), [Vec::<[i32; 2]>::new()]);
+}
+
+/// Her pet goes after her through a door: whoever sees only the end she went in at is told it is
+/// gone, and at the next tick it stands beside her in the pocket for those who see that.
+#[test]
+fn a_pet_comes_along() {
+    let mut rig = Rig::new();
+    let cells = door([4, FLOOR, 4]);
+    rig.lay(0, &cells);
+    rig.lay(1, &cells);
+    rig.settle();
+    let carol = SessionId(3);
+    let account = account(&mut rig.store, 3);
+    rig.join(carol, account, false);
+    let npc = Some("collections/pet/zq_npc".to_owned());
+    let (pet, _) = rig.registry.set_ally(ALICE, npc, rig.now).unwrap();
+    // Those told of a pet that goes, comes or moves, each with where it is then.
+    let told = |events: &[Outgoing]| -> Vec<(SessionId, &'static str, [f32; 3])> {
+        let told = events.iter().filter_map(|out| match &out.event {
+            WorldEvent::AllyGone { position, .. } => Some((out.to, "gone", *position)),
+            WorldEvent::AllySpawned(view) => Some((out.to, "there", view.position)),
+            WorldEvent::AllyMoved { position, .. } => Some((out.to, "moves", *position)),
+            _ => None,
+        });
+        told.collect()
+    };
+    let through = rig.through(0, 0);
+    let events = rig.cross(ALICE, through).unwrap();
+    let gone = told(&events);
+    assert_eq!(
+        gone.iter()
+            .map(|&(to, what, _)| (to, what))
+            .collect::<Vec<_>>(),
+        [(carol, "gone")]
+    );
+    let mut events = rig.registry.tick(rig.now);
+    // As trvd routes them.
+    events.retain(|out| rig.registry.tells(out.to, &out.event));
+    let mut follows = told(&events);
+    follows.retain(|&(_, what, _)| what != "gone");
+    assert!(!follows.is_empty());
+    for (to, _, at) in follows {
+        let there = rig.instance().sim.space_at(at);
+        assert!(to != carol && there == rig.space(ALICE), "{to}: {at:?}");
+    }
+    let stands = rig.registry.ally_of(ALICE, rig.now).unwrap();
+    assert!(pet.is_some() && (stands.position[0] - through.1.x).abs() < 4.0);
+}
+
+/// Violet glass of a cornerstone file, in the shape of a door at home, is glass once it is in a
+/// slot, and links nothing.
+#[test]
+fn violet_glass_off_a_file_links_nothing() {
+    use crate::cornerstone_file::{CornerstoneFile, LotCell};
+
+    let glass = |path: &str, value| PlaceableItem {
+        path: path.into(),
+        material: PlacementMaterial { value, ..PANE },
+        places: None,
+        record: Vec::new(),
+    };
+    let items = vec![
+        glass(PANE_ITEM, PANE.value),
+        glass("placeable/block/glass/zq_violet", PANE.value + 1),
+    ];
+    let mut content = Arc::unwrap_or_clone(content());
+    let blocks = BlockCatalog::from_palette(&palette()).unwrap();
+    content.blocks = blocks.with_items(&PlaceableItems { items }).unwrap();
+    let mut rig = Rig::of(Arc::new(content), 0);
+    let cells = door([4, FLOOR, 4]);
+    rig.lay(0, &cells);
+    let pane = Block::Palette(rig.instance().content().blocks.pane().unwrap());
+    let data = crate::columns::block_cell(&rig.instance().content().blocks, pane);
+    let data = data.unwrap().data;
+    let cell = |cell: &[i32; 3]| LotCell {
+        cell: cell.map(|v| v as u32),
+        kind: 18,
+        data,
+    };
+    let file = CornerstoneFile {
+        cells: cells.iter().map(cell).collect(),
+        ..CornerstoneFile::default()
+    };
+    let build = file.build(rig.instance().content()).unwrap();
+    assert_eq!((build.voxels.len(), build.stand_ins), (cells.len(), 0));
+    let admin = Actor::Admin { uid: 1, pid: 1 };
+    let (alice, slot) = (rig.alice, Some(2));
+    (rig.registry)
+        .import_cornerstone(&mut rig.store, admin, alice, slot, &build, "test")
+        .unwrap();
+    rig.settle();
+    assert_eq!(rig.states(0), [DoorState::Waits]);
 }
 
 /// Panes go into the owner's own builds alone, so many and no more, and no hit of a stranger's
@@ -837,7 +977,7 @@ fn an_owner_is_taken_to_lay_the_twin() {
     rig.wait(400_000);
     assert_eq!(rig.pockets(), [2], "without any door to it");
     rig.lay(2, &door([4, FLOOR, 4]));
-    rig.wait(40);
+    rig.wait(200);
     let back = rig.through(2, 0);
     rig.cross(ALICE, back).unwrap();
     assert_eq!(rig.space(ALICE), Space::World);

@@ -2489,7 +2489,8 @@ impl WorldHost {
         self.tell_titles(join.account, &titles);
         let revamps = self.revamps_known(&join.seat, &join.revamps);
         let seed = seed.with_revamps_known(revamps.len() == self.registry.content().revamps.len());
-        let portals = Portals::builtin().known_to(&join.revamps);
+        let puppet = matches!(join.seat, Seat::Puppet { .. });
+        let portals = puppet || Portals::builtin().known_to(&join.revamps);
         let seed = PlayerSeed { portals, ..seed };
         let revamped = !revamps.is_empty();
         let events = self.registry.join(store, join.world, join.session, seed)?;

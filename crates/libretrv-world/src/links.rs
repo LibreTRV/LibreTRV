@@ -37,6 +37,10 @@ const FORM: u32 = 1;
 /// build of the largest takes some 5 ms.
 const AT_ONCE: usize = 1;
 
+/// How many owners' doors a call looks for people before, at least: with more owners a quarter of
+/// them, so that a full world's come in turn and all of them within `look_every`.
+const LOOKED_AT: usize = 8;
+
 /// The shapes of one build, as its row holds them.
 #[derive(Serialize, Deserialize)]
 struct List {
@@ -217,6 +221,9 @@ pub(crate) struct Owner {
     stale: bool,
     /// Whether the last call left a pocket to be stood or taken up to the next.
     unfinished: bool,
+    /// When who is near its doors was last looked at, and when its panes last changed anything.
+    seen: Option<Instant>,
+    turned: Option<Instant>,
     /// Since when nobody is in a pocket or near a door to it, by slot.
     idle: BTreeMap<u8, Instant>,
     /// Since when no way of open doors leads home from a pocket, by slot.
@@ -249,16 +256,19 @@ impl Registry {
     /// Brings the doorways between owners' slots up to date at `now`: reads what is linked where
     /// panes changed, stands the builds in pockets that somebody is near the doors of and takes
     /// those up that nobody needs, puts out who is in one that no way leads out of any more, and
-    /// tells whoever is concerned. trvd calls it with every think; what doesn't hang on a change is
-    /// looked at every `look_every` of tuning.yaml's `links`.
+    /// tells whoever is concerned. trvd calls it with every think. What a pane changes goes with the
+    /// next one, what an owner changes again and again and what hangs on who is near every
+    /// `look_every` of tuning.yaml's `links`.
     pub fn tend_links(&mut self, store: &mut Store, now: Instant) -> Vec<Outgoing> {
         if !self.content().linked_slots {
             return Vec::new();
         }
         let rules = self.content().data.tuning().links.clone();
-        let look = (self.links_seen)
-            .is_none_or(|seen| now.saturating_duration_since(seen) >= rules.look_every);
-        if look {
+        let since = |at: Option<Instant>| {
+            at.is_none_or(|at| now.saturating_duration_since(at) >= rules.look_every)
+        };
+        let all_look = since(self.links_seen);
+        if all_look {
             self.links_seen = Some(now);
         }
         let mut events = Vec::new();
@@ -275,12 +285,25 @@ impl Registry {
         }
         // How many more this call stands and takes up.
         let (mut stands, mut takes) = (AT_ONCE, AT_ONCE);
+        let mut looks = LOOKED_AT.max(owners.len().div_ceil(4));
         let mut worlds = BTreeSet::new();
         for (owner, world) in owners {
             let mut linked = self.linked.remove(&owner).unwrap_or_default();
+            let due = looks > 0 && since(linked.seen);
+            if !(due || linked.unfinished || since(linked.turned)) {
+                self.linked.insert(owner, linked);
+                continue;
+            }
             self.read_shapes(store, (owner, world), &mut linked);
             let stale = std::mem::take(&mut linked.stale);
-            let look = look || std::mem::take(&mut linked.unfinished);
+            if stale {
+                linked.turned = Some(now);
+            }
+            if due {
+                linked.seen = Some(now);
+                looks -= 1;
+            }
+            let look = std::mem::take(&mut linked.unfinished) || due;
             if stale || look {
                 let turn = Turn {
                     owner,
@@ -290,8 +313,11 @@ impl Registry {
                     rules: &rules,
                 };
                 let left = (&mut stands, &mut takes);
-                events.extend(self.tend_owner(store, &turn, &mut linked, left));
-                worlds.insert(world);
+                let (told, moved) = self.tend_owner(store, &turn, &mut linked, left);
+                events.extend(told);
+                if stale || moved || all_look {
+                    worlds.insert(world);
+                }
             }
             self.linked.insert(owner, linked);
         }
@@ -387,14 +413,14 @@ impl Registry {
         shapes
     }
 
-    /// [`Registry::tend_links`] for one owner.
+    /// [`Registry::tend_links`] for one owner; and whether a pocket of its came or went.
     fn tend_owner(
         &mut self,
         store: &mut Store,
         turn: &Turn<'_>,
         linked: &mut Owner,
         (stands, takes): (&mut usize, &mut usize),
-    ) -> Vec<Outgoing> {
+    ) -> (Vec<Outgoing>, bool) {
         let &Turn {
             owner,
             world,
@@ -403,11 +429,12 @@ impl Registry {
             rules,
         } = turn;
         let mut events = self.set_doors(turn, linked);
+        let mut changed = false;
         let Some(instance) = self.instance(world) else {
-            return events;
+            return (events, changed);
         };
         let Some((_, home)) = instance.home(owner) else {
-            return events;
+            return (events, changed);
         };
         if look {
             let standing = instance.slots_standing(owner);
@@ -437,7 +464,6 @@ impl Registry {
                     )
                 })
                 .collect();
-            let mut changed = false;
             for slot in wanted {
                 if *stands == 0 {
                     linked.unfinished = true;
@@ -500,7 +526,7 @@ impl Registry {
             linked.told = told.clone();
             events.extend(self.tell_owner(owner, told));
         }
-        events
+        (events, changed)
     }
 
     /// The doors of every build of the owner that stands, as `linked` has them now.
@@ -602,6 +628,7 @@ impl Registry {
         }
         let linked = self.linked.entry(owner).or_default();
         linked.stale = true;
+        linked.turned = None;
         linked.idle.remove(&slot);
         let instance = self
             .instance_mut(world)

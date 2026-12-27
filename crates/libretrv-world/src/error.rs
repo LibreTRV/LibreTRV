@@ -117,6 +117,9 @@ pub enum CornerstoneRejection {
     /// The world has no pockets, or each holds a build ([`crate::pockets`]).
     #[error("no room for another pocket in this world")]
     NoRoom,
+    /// No such doorway is open there ([`crate::doors`]), or the player's client knows none.
+    #[error("no open doorway {0} for this player")]
+    NoDoor(u32),
 }
 
 /// Errors of world operations.

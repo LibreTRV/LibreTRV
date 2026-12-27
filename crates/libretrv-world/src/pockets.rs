@@ -366,7 +366,7 @@ impl Instance {
         to: Position,
         now: Instant,
     ) -> Vec<Outgoing> {
-        let looks = self.looks_at(session, to);
+        let looks = self.looks_at(session, to, now);
         self.moves_sight(session, Some((to, [0.0; 3])), looks, now)
     }
 

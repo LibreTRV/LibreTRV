@@ -19,7 +19,7 @@ const BOB: u64 = 2;
 const CAROL: u64 = 3;
 
 /// Content whose bag holds portal panes.
-fn content() -> Arc<libretrv_world::WorldContent> {
+pub(super) fn content() -> Arc<libretrv_world::WorldContent> {
     let mut content = Arc::unwrap_or_clone(tables::placeholder());
     let pane = PlaceableItem {
         path: PANE_ITEM.into(),
@@ -181,6 +181,7 @@ impl Linked {
         l.f.host
             .cross(SessionId(ALICE), Self::through(&there, 0.1), l.now, false);
         l.think(200);
+        assert!(ours(&l.told(CAROL)).is_empty(), "doors laid beside her");
         for session in [ALICE, BOB, CAROL] {
             l.told(session);
             drain_frames(l.f.maps.get_mut(&session).unwrap());
@@ -578,4 +579,70 @@ fn nobody_moves_into_a_pocket() {
         (stood, vec![stood])
     );
     assert_eq!(l.strikes(BOB), 0);
+}
+
+/// The item's own rule lets it lie in a club's world too; the server doesn't: the cell goes back to
+/// who placed it, as after any refused placement, and the pane stays in the bag.
+#[test]
+fn a_club_world_takes_no_panes() {
+    use super::clubs::{MEMBER, beside_spawn, clubs_fixture_over, join_in};
+
+    let (mut f, [_, member, _], _, world, _) = clubs_fixture_over(content());
+    let _line = join_in(&mut f, world, MEMBER, member);
+    let session = SessionId(MEMBER);
+    let panes = [ItemStack::new(PANE_ITEM, 2)];
+    (f.host)
+        .grant_items(
+            &mut f.store,
+            Actor::server(),
+            "test",
+            member,
+            &panes,
+            "test",
+        )
+        .unwrap();
+    let (pos, _) = beside_spawn(&f, world, 2);
+    let plain = {
+        let blocks = &f.host.registry().content().blocks;
+        Block::Palette(blocks.ids_of_path(tables::PLACEHOLDER_BLOCKS[2])[0])
+    };
+    drain_frames(f.maps.get_mut(&MEMBER).unwrap());
+    let place = BuildRequest::Place {
+        pos: pos.to_array(),
+        item: bytes::Bytes::from_static(PANE_ITEM.as_bytes()),
+        to: None,
+        tool: 0,
+    };
+    f.host.build(&mut f.store, session, place, Instant::now());
+    let back: Vec<_> = (changed(&mut f, MEMBER).iter())
+        .map(|(at, cell)| (*at, cell.kind))
+        .collect();
+    assert_eq!(back, [(pos.to_array(), 0)]);
+    let bag = f.host.registry.inventory(session).unwrap();
+    assert_eq!(bag.count_of(PANE_ITEM), 2);
+    // Any other glass lies there.
+    f.host.registry.edit_block(session, pos, plain).unwrap();
+}
+
+/// `cornerstone.pocket` has a puppet, which has no client, go through a door, and says so where it
+/// can't: no such door, or a client that knows none.
+#[test]
+fn an_admin_has_a_puppet_go_through() {
+    use libretrv_admin::PocketAction;
+
+    let (mut l, home, _, lot) = Linked::open();
+    let dev = l.f.account("Dev");
+    let seat = Seat::Puppet { visible: true };
+    let (out, _) = l.f.join_seat(5, dev, 45, seat);
+    l.out.insert(5, out);
+    let carol = l.f.account("Carol");
+    let cross = |l: &mut Linked, account, door| {
+        let how = (None, Some(door));
+        let host = &mut l.f.host;
+        host.pocket(&mut l.f.store, (account, l.alice), PocketAction::Cross, how)
+    };
+    assert!(cross(&mut l, dev, home.id + 100).is_err() && cross(&mut l, carol, home.id).is_err());
+    cross(&mut l, dev, home.id).unwrap();
+    let there = l.place(5).map(|v| v.floor() as i32);
+    assert_eq!(libretrv_world::column_origin(there[0], there[2]), lot);
 }

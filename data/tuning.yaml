@@ -253,11 +253,12 @@ links:
   near: 64                    # blocks from a door: the build behind it stands up for somebody that near whose client knows portals, and is shown to it
   keeps: 72                   # it goes on being shown up to here, so that nobody at the edge gets it again and again
   looks: 8                    # most pockets one player is shown at once, the nearest doors' first
-  look_every_ms: 200          # who is near is looked at this often; what a laid or broken pane changes, with the next think
+  look_every_ms: 200          # who is near is looked at this often; what a laid or broken pane changes, with the next think, and what more its owner changes within this time, after it
   idle_ms: 300000             # a pocket goes this long after the last one left it and the doors to it
   cut_off_ms: 30000           # who is in a pocket that no way of open doors leads home from is put out after this, its owner aside
   retry_ms: 5000              # a slot that couldn't stand (no place left, an unreadable save) is tried again after this
   grace_ms: 1000              # a step through a door that closed this long ago still counts: a slow line's way
+  linger_ms: 2000             # who looked into a pocket through a door goes on this long after it closed: one that closes and opens again and again sends nothing anew
   twin_every_ms: 1000         # an owner is taken into another of its slots to lay a twin no sooner than this after the last time
   crossings_per_s: 16         # crossings a player gets, and how many are saved up for a line that stalled
   crossings_saved: 48

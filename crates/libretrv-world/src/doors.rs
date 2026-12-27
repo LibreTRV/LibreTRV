@@ -9,8 +9,8 @@
 //! Who stands before one that leads into a pocket looks into that pocket ([`Player::looks`]): its
 //! lot's column goes to it, and so does what happens there.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::time::Instant;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::time::{Duration, Instant};
 
 use libretrv_doors::{Carry, End, Opening};
 use libretrv_store::AccountId;
@@ -29,6 +29,10 @@ const MIDDLE: f32 = 0.55;
 
 /// How far beside the open cells the middle of who goes through may have been, in blocks.
 const BESIDE: f32 = 0.5;
+
+/// How long a doorway that closed is remembered: longer than anything asks (`grace` and `linger` of
+/// tuning.yaml's `links`).
+const KEPT: Duration = Duration::from_secs(5);
 
 /// What a doorway is, seen from one of its ends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,8 +92,9 @@ impl Door {
 pub(crate) struct Doors {
     /// Those of each build that stands, by its lot.
     lots: BTreeMap<[i32; 2], LotDoors>,
-    /// The doorways that closed a moment ago: a step on its way still counts.
-    closed: Vec<Closed>,
+    /// The doorways that closed a moment ago, the oldest first: a step on its way still counts, and
+    /// who looked through one goes on for a moment.
+    closed: VecDeque<Closed>,
     /// The number of the next.
     next: u32,
 }
@@ -446,10 +451,10 @@ impl Instance {
         ((build.owner(), build.slot()) == (owner, to)).then_some(lot)
     }
 
-    /// The pockets the player `player`, at `at`, looks into, the nearest door's first: those an
-    /// open door within `near` blocks leads into, or within `keeps` where it looks into them
-    /// already.
-    fn looks_from(&self, player: &Player, at: [f32; 3], rules: &Rules) -> Vec<u8> {
+    /// The pockets the player `player`, at `at`, looks into at `now`, the nearest door's first: those
+    /// an open door within `near` blocks leads into, or where it looks into them already within
+    /// `keeps`, also through one that closed less than `linger` ago.
+    fn looks_from(&self, player: &Player, at: [f32; 3], rules: &Rules, now: Instant) -> Vec<u8> {
         if !player.portals || self.doors.lots.is_empty() {
             return Vec::new();
         }
@@ -480,6 +485,23 @@ impl Instance {
                 }
             }
         }
+        if !player.looks.is_empty() {
+            let late = |closed: &&Closed| now.saturating_duration_since(closed.at) < rules.linger;
+            let closed = self.doors.closed.iter().rev().take_while(late);
+            for closed in closed.filter(|c| away(&c.door.opening, at) <= rules.keeps) {
+                let [x, _, z] = closed.door.opening.corner;
+                if let Some([to_x, to_z]) = self.beyond(closed.owner, &closed.door)
+                    && let Space::Pocket(place) = self.space_of(BlockPos::new(to_x, 0, to_z))
+                    && player.looks.contains(&place)
+                    && self.space_of(BlockPos::new(x, 0, z)) == space
+                    && Space::Pocket(place) != space
+                {
+                    found
+                        .entry(place)
+                        .or_insert_with(|| away(&closed.door.opening, at));
+                }
+            }
+        }
         let mut found: Vec<(u8, f32)> = found.into_iter().collect();
         found.sort_by(|a, b| a.1.total_cmp(&b.1));
         let mut looks: Vec<u8> = found.into_iter().map(|(place, _)| place).collect();
@@ -494,7 +516,7 @@ impl Instance {
         let changed: Vec<(SessionId, Vec<u8>)> = (self.sim.players.iter())
             .filter(|(_, player)| player.portals)
             .filter_map(|(&session, player)| {
-                let looks = self.looks_from(player, player.position.to_array(), &rules);
+                let looks = self.looks_from(player, player.position.to_array(), &rules, now);
                 (looks != player.looks).then_some((session, looks))
             })
             .collect();
@@ -505,12 +527,12 @@ impl Instance {
         events
     }
 
-    /// What `player` would look into at `at`.
-    pub(crate) fn looks_at(&self, session: SessionId, at: Position) -> Vec<u8> {
+    /// What the player of `session` would look into at `at`.
+    pub(crate) fn looks_at(&self, session: SessionId, at: Position, now: Instant) -> Vec<u8> {
         let rules = &self.content().data.tuning().links;
         let player = self.player_state(session);
         player.map_or_else(Vec::new, |player| {
-            self.looks_from(player, at.to_array(), rules)
+            self.looks_from(player, at.to_array(), rules, now)
         })
     }
 
@@ -596,7 +618,7 @@ impl Instance {
         // Who sees where it goes in is told before that it is gone, who only sees where it comes
         // out once it is there.
         let mut events: Vec<Outgoing> = Outgoing::each(before.iter().copied(), &crossed).collect();
-        let looks = self.looks_at(session, to);
+        let looks = self.looks_at(session, to, now);
         events.extend(self.moves_sight(session, Some((to, velocity)), looks, now));
         if let Some(player) = self.sim.players.get_mut(&session) {
             player.rotation = rotation;
@@ -673,12 +695,13 @@ fn is_open(state: DoorState) -> bool {
 impl Doors {
     /// `door` is no more: where it was open, a step on its way still counts for a moment.
     fn close(&mut self, owner: AccountId, door: Door, now: Instant) {
-        self.closed.retain(|closed| {
-            now.saturating_duration_since(closed.at) < std::time::Duration::from_secs(5)
-        });
+        let old = |closed: &Closed| now.saturating_duration_since(closed.at) >= KEPT;
+        while self.closed.front().is_some_and(old) {
+            self.closed.pop_front();
+        }
         if door.end().is_some() {
             let at = now;
-            self.closed.push(Closed { owner, door, at });
+            self.closed.push_back(Closed { owner, door, at });
         }
     }
 }

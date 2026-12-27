@@ -1273,6 +1273,8 @@ pub struct Links {
     pub retry: Duration,
     #[serde(rename = "grace_ms", deserialize_with = "millis")]
     pub grace: Duration,
+    #[serde(rename = "linger_ms", deserialize_with = "millis")]
+    pub linger: Duration,
     #[serde(rename = "twin_every_ms", deserialize_with = "millis")]
     pub twin_every: Duration,
     pub crossings_per_s: f64,

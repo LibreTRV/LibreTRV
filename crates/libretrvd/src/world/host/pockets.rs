@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use libretrv_admin::PocketAction;
 use libretrv_store::{AccountId, Store};
-use libretrv_world::{Outgoing, Position, SLOTS, SessionId, WorldError};
+use libretrv_world::{CornerstoneRejection, Outgoing, Position, SLOTS, SessionId, WorldError};
 
 use super::{Delivery, WorldHost};
 use crate::protocol;
@@ -66,7 +66,9 @@ impl WorldHost {
             }
             PocketAction::Cross => {
                 let session = here(self.session_of_account(account))?;
-                self.walk_through(session, door.unwrap_or_default());
+                let door = door.unwrap_or_default();
+                let gone = self.walk_through(session, door);
+                gone.ok_or(CornerstoneRejection::NoDoor(door))?;
             }
         }
         let (standing, home) = self.registry.standing_slots(owner);
