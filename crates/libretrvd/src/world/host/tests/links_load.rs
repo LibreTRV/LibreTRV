@@ -6,6 +6,7 @@
 //! cargo test --release -p libretrvd --lib links_load -- --ignored --nocapture
 //! ```
 
+use libretrv_codec::portals;
 use libretrv_content::portals::{PANE, PANE_ITEM, Portals};
 use libretrv_world::{BAND_BELOW, Block, LOT_DIMS, PlotSpec};
 use serde_json::json;
@@ -66,6 +67,9 @@ struct Spent {
     columns: usize,
     /// Of the columns, those made anew.
     made: u64,
+    /// How many thinks went by from a door told as open to its pocket shown: for who stands within
+    /// 8 blocks of it, and for the others.
+    waits: [Vec<u32>; 2],
 }
 
 impl Load {
@@ -155,14 +159,31 @@ impl Load {
     fn thinks(&mut self, count: u32, mut act: impl FnMut(&mut Self, u32)) -> Spent {
         let mut spent = Spent::default();
         let before = self.made();
+        // Since when each knows of an open door to a lot it isn't shown.
+        let mut open: HashMap<(u64, [i32; 2]), (u32, bool)> = HashMap::new();
         for n in 0..count {
             self.now += TICK;
             let began = Instant::now();
             act(self, n);
             self.f.host.think(&mut self.f.store, self.now);
             spent.thinks.push(began.elapsed());
-            for reader in self.out.values_mut() {
+            for (&who, reader) in &mut self.out {
                 for message in drain(reader) {
+                    if let Some(told) = portals::Doors::from_raw(&message) {
+                        let near = told.lot == Self::lot(who);
+                        for door in told.doors {
+                            if let portals::State::Open { lot, .. } = door.state {
+                                let since = open.entry((who, lot)).or_insert((n, near));
+                                since.1 |= near;
+                            }
+                        }
+                    } else if let Some(looks) = portals::Looks::from_raw(&message) {
+                        for lot in looks.lots {
+                            if let Some((since, near)) = open.remove(&(who, lot)) {
+                                spent.waits[usize::from(!near)].push(n - since);
+                            }
+                        }
+                    }
                     let bytes = message.encode().unwrap().len();
                     spent.bytes[0] += bytes;
                     if message.type_id >> 16 == 0x5256 {
@@ -281,8 +302,15 @@ fn row(what: &str, spent: &mut Spent) {
         let seconds = count as f64 * TICK.as_secs_f64();
         bytes as f64 / 1024.0 / seconds / OWNERS as f64
     };
+    let waited = spent.waits.each_mut().map(|waits| {
+        waits.sort_unstable();
+        let ms = |waits: u32| waits * TICK.as_millis() as u32;
+        waits.last().map_or("-".to_owned(), |most| {
+            format!("{}, {}", ms(waits[waits.len() / 2]), ms(*most))
+        })
+    });
     println!(
-        "| {what} | {:.2} | {:.2} | {:.2} | {:.1} | {:.2} | {:.1} | {} | {} |",
+        "| {what} | {:.2} | {:.2} | {:.2} | {:.1} | {:.2} | {:.1} | {} | {} | {} | {} |",
         ms(count / 2),
         ms(count * 99 / 100),
         ms(count - 1),
@@ -291,6 +319,8 @@ fn row(what: &str, spent: &mut Spent) {
         second(spent.bytes[1]),
         spent.columns,
         spent.made,
+        waited[0],
+        waited[1],
     );
 }
 
@@ -304,9 +334,9 @@ fn numbers_of_linked_slots() {
             size.name, size.cells, size.things
         );
         println!(
-            "| | median ms | 99 % | most | KiB/s a player, world | of it portals | map | columns | made |"
+            "| | median ms | 99 % | most | KiB/s a player, world | of it portals | map | columns | made | near waits ms | far |"
         );
-        println!("|---|---|---|---|---|---|---|---|---|");
+        println!("|---|---|---|---|---|---|---|---|---|---|---|");
         for linked in [false, true] {
             let on = if linked { "on" } else { "off" };
             let mut load = Load::new(size, linked);

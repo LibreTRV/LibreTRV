@@ -458,10 +458,17 @@ impl Instance {
         ((build.owner(), build.slot()) == (owner, to)).then_some(lot)
     }
 
-    /// The pockets the player `player`, at `at`, looks into at `now`, the nearest door's first: those
-    /// an open door within `near` blocks leads into, or where it looks into them already within
-    /// `keeps`, also through one that closed less than `linger` ago.
-    fn looks_from(&self, player: &Player, at: [f32; 3], rules: &Rules, now: Instant) -> Vec<u8> {
+    /// The pockets the player `player`, at `at`, is to look into at `now`, each with how far its
+    /// nearest door is, the nearest first: those an open door within `near` blocks leads into, or
+    /// where it looks into them already within `keeps`, also through one that closed less than
+    /// `linger` ago.
+    fn looks_from(
+        &self,
+        player: &Player,
+        at: [f32; 3],
+        rules: &Rules,
+        now: Instant,
+    ) -> Vec<(u8, f32)> {
         if !player.portals || self.doors.lots.is_empty() {
             return Vec::new();
         }
@@ -511,41 +518,52 @@ impl Instance {
         }
         let mut found: Vec<(u8, f32)> = found.into_iter().collect();
         found.sort_by(|a, b| a.1.total_cmp(&b.1));
-        let mut looks: Vec<u8> = found.into_iter().map(|(place, _)| place).collect();
-        looks.truncate(rules.looks);
-        looks.sort_unstable();
-        looks
+        found.truncate(rules.looks);
+        found
     }
 
     /// Every player looks through the doors it is before now, at `now`. A pocket newly looked into
     /// brings its player everything in it, so that a call shows [`SHOWN`] things and no more, one
-    /// pocket at least; the others follow with the next ([`Doors::behind`]).
+    /// pocket at least; the others follow with the next ([`Doors::behind`]). Of all the players' the
+    /// nearest to its door goes first: who is about to step through waits for nobody that only
+    /// looks from afar.
     pub(crate) fn look_through(&mut self, now: Instant) -> Vec<Outgoing> {
         let rules = self.content().data.tuning().links.clone();
-        let changed: Vec<(SessionId, Vec<u8>)> = (self.sim.players.iter())
-            .filter(|(_, player)| player.portals)
-            .filter_map(|(&session, player)| {
-                let looks = self.looks_from(player, player.position.to_array(), &rules, now);
-                (looks != player.looks).then_some((session, looks))
-            })
-            .collect();
+        // Whose looks change, what of them it has already, and what is new to somebody.
+        let mut changed: BTreeMap<SessionId, Vec<u8>> = BTreeMap::new();
+        let mut new: Vec<(f32, SessionId, u8)> = Vec::new();
+        for (&session, player) in self.sim.players.iter().filter(|(_, p)| p.portals) {
+            let looks = self.looks_from(player, player.position.to_array(), &rules, now);
+            let (has, lacks): (Vec<_>, Vec<_>) =
+                (looks.into_iter()).partition(|(place, _)| player.looks.contains(place));
+            if !lacks.is_empty() || has.len() != player.looks.len() {
+                let has = has.into_iter().map(|(place, _)| place);
+                changed.insert(session, has.collect());
+            }
+            new.extend(
+                lacks
+                    .into_iter()
+                    .map(|(place, away)| (away, session, place)),
+            );
+        }
+        new.sort_by(|a, b| a.0.total_cmp(&b.0).then((a.1, a.2).cmp(&(b.1, b.2))));
         let mut left = Some(SHOWN);
         self.doors.behind = false;
+        for (_, session, place) in new {
+            let Some(things_left) = left else {
+                self.doors.behind = true;
+                break;
+            };
+            let lot = self.sim.corner.map(|corner| corner.lot(place));
+            let things = lot.map_or(0, |lot| self.things_in(lot));
+            left = things_left.checked_sub(things + EACH);
+            changed.entry(session).or_default().push(place);
+        }
         let mut events = Vec::new();
         for (session, mut looks) in changed {
+            looks.sort_unstable();
             let had = self.player_state(session).map(|player| &player.looks);
-            let had = had.cloned().unwrap_or_default();
-            looks.retain(|place| {
-                let shows = had.contains(place) || left.is_some();
-                if !had.contains(place) && shows {
-                    let lot = self.sim.corner.map(|corner| corner.lot(*place));
-                    let things = lot.map_or(0, |lot| self.things_in(lot));
-                    left = left.and_then(|left: usize| left.checked_sub(things + EACH));
-                }
-                self.doors.behind |= !shows;
-                shows
-            });
-            if looks != had {
+            if had != Some(&looks) {
                 events.extend(self.moves_sight(session, None, looks, now));
             }
         }
@@ -560,10 +578,13 @@ impl Instance {
     /// What the player of `session` would look into at `at`.
     pub(crate) fn looks_at(&self, session: SessionId, at: Position, now: Instant) -> Vec<u8> {
         let rules = &self.content().data.tuning().links;
-        let player = self.player_state(session);
-        player.map_or_else(Vec::new, |player| {
-            self.looks_from(player, at.to_array(), rules, now)
-        })
+        let Some(player) = self.player_state(session) else {
+            return Vec::new();
+        };
+        let looks = self.looks_from(player, at.to_array(), rules, now);
+        let mut looks: Vec<u8> = looks.into_iter().map(|(place, _)| place).collect();
+        looks.sort_unstable();
+        looks
     }
 
     /// The door `id` for the player of `session`, which says it went through and is at `to` now,

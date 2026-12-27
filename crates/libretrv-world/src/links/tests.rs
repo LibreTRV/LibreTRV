@@ -1198,6 +1198,37 @@ fn full_builds_are_shown_in_turn() {
         })
         .into();
     assert_eq!(shown, [2, 3, 3]);
+
+    // A crowd that looks from afar comes, and Bob with it, last of all but right behind the last
+    // of the three doors: that build is the first shown.
+    rig.go(ALICE, away);
+    rig.wait(200);
+    assert_eq!(looks(&rig), 0);
+    let crowd: Vec<SessionId> = (10..40).map(SessionId).collect();
+    for &session in &crowd {
+        let account = account(&mut rig.store, session.0);
+        rig.join(session, account, true);
+        rig.go(session, rig.before_home());
+    }
+    let alice = rig.alice;
+    rig.registry.leave(&mut rig.store, BOB).unwrap();
+    let (bob, late) = (rig.bob, SessionId(90));
+    rig.join(late, bob, true);
+    let door = &rig.doors(0)[2];
+    let [x, y, z] = door.opening.corner.map(|v| v as f32);
+    rig.go(late, Position::new(x + 0.5, y, z + 1.5));
+    let events = rig.wait(200);
+    let lot = rig.instance().plots.of(alice, 3).unwrap().spec.origin;
+    let first = events.iter().find_map(|out| match &out.event {
+        WorldEvent::LooksInto { lots } if out.to == late => Some(lots.clone()),
+        _ => None,
+    });
+    assert!(first.is_some_and(|lots| lots.contains(&lot)));
+    let told = |session: &SessionId| {
+        let player = rig.instance().player_state(*session).unwrap();
+        player.looks.len()
+    };
+    assert!(crowd.iter().map(told).sum::<usize>() < 3, "the crowd waits");
 }
 
 /// Panes go into the owner's own builds alone, so many and no more, and no hit of a stranger's
