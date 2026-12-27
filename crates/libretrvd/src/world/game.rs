@@ -724,7 +724,10 @@ async fn handle(
         wire::WorldRename::TYPE_ID => rename_world(player, conn, entry, &message).await?,
         wire::SlashCommandListRequest::TYPE_ID => conn.send(&crate::slash::list()).await?,
         wire::SlashCommand::TYPE_ID => slash_command(player, conn, &message).await?,
-        portals::Cross::TYPE_ID | portals::TwinHere::TYPE_ID | portals::LeavePocket::TYPE_ID
+        portals::Cross::TYPE_ID
+        | portals::TwinHere::TYPE_ID
+        | portals::TurnShape::TYPE_ID
+        | portals::LeavePocket::TYPE_ID
             if entry.joined =>
         {
             portal_message(player, conn, entry, &message);
@@ -754,6 +757,8 @@ fn portal_message(player: &Player<'_>, conn: &mut Conn, entry: &Entry, message: 
         host.post_world(move |_, world| world.cross(session, cross, arrived, excused))
     } else if let Some(portals::TwinHere { slot }) = portals::TwinHere::from_raw(message) {
         host.post_world(move |store, world| world.lay_twin(store, session, slot))
+    } else if let Some(portals::TurnShape { cell }) = portals::TurnShape::from_raw(message) {
+        host.post_world(move |_, world| world.turn_shape(session, cell, arrived))
     } else if message.type_id == portals::LeavePocket::TYPE_ID {
         host.post_world(move |_, world| _ = world.go_outside(session))
     } else {

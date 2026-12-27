@@ -1,15 +1,16 @@
 //! Which panes make a doorway: the shapes laid of them in a build, and which of them are alike.
 //!
-//! A pane is a thin upright sheet in the middle of its cell, and has the axis one goes through it
-//! along ([`Axis::of_turn`]). Panes of one axis that touch side by side in one layer are one group;
-//! those of the other axis, or of the layer before or behind, never join it. A group is a shape
-//! when it is at least [`LEAST`] cells wide and high and at most [`Mask::EDGE`], and has no hole.
-//! All the cells and axes here are of the build's own frame, whichever way it stands in the world,
-//! or what is alike in two builds would hang on how their lots face.
+//! A pane is a thin upright sheet in the middle of its cell, and has a front ([`Front`]). Panes that
+//! touch side by side in one layer, whichever of the layer's two sides their fronts are on, are one
+//! group; those that face along the layer, or of the layer before or behind, never join it. A group
+//! has one front, which its panes take from whoever was there first. It is a shape when it is at
+//! least [`LEAST`] cells wide and high and at most [`Mask::EDGE`], and has no hole. All the cells
+//! and fronts here are of the build's own frame, whichever way it stands in the world, or what is
+//! alike in two builds would hang on how their lots face.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use crate::{Axis, Cell, End, Mask, Opening};
+use crate::{Axis, Cell, End, Front, Mask, Opening};
 
 /// The fewest cells a shape reaches, along and up.
 pub const LEAST: i32 = 2;
@@ -45,45 +46,46 @@ fn beside(cell: Cell, axis: Axis) -> impl Iterator<Item = Cell> {
         })
 }
 
-impl Axis {
-    /// By how many quarters the direction is turned from +z in which one looks at a doorway of
-    /// this axis to read its shape: +z itself, or +x. Seen so, cells further along the doorway to
-    /// the right have larger numbers of x, or smaller ones of z.
-    pub const fn looks(self) -> i32 {
-        match self {
-            Self::Z => 0,
-            Self::X => 1,
-        }
-    }
-}
-
 /// What a shape is known by: its cells from left to right and from the bottom up, as one sees them
-/// that looks at it from the fixed side ([`Axis::looks`]). A mirror image is another, and so is the
-/// shape turned in its layer.
+/// that stands before its front and looks at it. A mirror image is another, and so is the shape
+/// turned in its layer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Outline(pub [u16; Mask::EDGE as usize]);
 
 impl Opening {
     /// What its shape is known by.
     pub fn outline(&self) -> Outline {
-        match self.axis {
-            Axis::Z => Outline(self.mask.0),
-            Axis::X => Outline(self.mask.mirrored().0),
-        }
+        // Before a front that faces -z one looks along +z and has the larger x to the right, and
+        // so on round: before +x the larger z.
+        let is_mirrored = matches!(self.front.turns(), 0 | 3);
+        let mask = if is_mirrored {
+            self.mask.mirrored()
+        } else {
+            self.mask
+        };
+        Outline(mask.0)
     }
 
     /// The end that leads from this opening to another of the same shape: whoever goes in at the
-    /// fixed side of the one comes out at the side of the other that is away from its fixed one,
-    /// straight on. `None` for one of another shape.
+    /// front of the one comes out at the back of the other, straight on. `None` for one of another
+    /// shape.
     pub fn leads_to(&self, other: &Self) -> Option<End> {
-        let turns = other.axis.looks() - self.axis.looks();
+        let turns = i32::from(other.front.turns()) - i32::from(self.front.turns());
         let alike = self.outline() == other.outline();
         alike.then(|| End::to(*self, turns, other.corner))
     }
 
+    /// The same doorway with its front on the other side.
+    pub fn turned_round(&self) -> Self {
+        Self {
+            front: self.front.back(),
+            ..*self
+        }
+    }
+
     /// Its cells, in no order that counts.
     pub fn cells(&self) -> impl Iterator<Item = Cell> + '_ {
-        let (_, along) = self.axis.across();
+        let (_, along) = self.axis().across();
         let all = (0..Mask::EDGE).flat_map(|up| (0..Mask::EDGE).map(move |at| (at, up)));
         all.filter(|&(at, up)| self.mask.has(at, up))
             .map(move |(at, up)| {
@@ -95,13 +97,13 @@ impl Opening {
     }
 }
 
-/// The opening that the group `cells` of panes of the axis `axis` makes, or why it makes none. It is
-/// to be one group.
-pub fn read(cells: &BTreeSet<Cell>, axis: Axis) -> Result<Opening, Fault> {
+/// The opening that the group `cells` of panes with the front `front` makes, or why it makes none.
+/// It is to be one group.
+pub fn read(cells: &BTreeSet<Cell>, front: Front) -> Result<Opening, Fault> {
     let least = |axis: usize| cells.iter().map(|cell| cell[axis]).min();
     let most = |axis: usize| cells.iter().map(|cell| cell[axis]).max();
     let low = [0, 1, 2].map(|axis| least(axis).unwrap_or_default());
-    let (_, along) = axis.across();
+    let (_, along) = front.axis().across();
     let size = [0, 1, 2].map(|axis| most(axis).unwrap_or_default() - low[axis] + 1);
     let (wide, high) = (size[along], size[1]);
     if wide > Mask::EDGE || high > Mask::EDGE {
@@ -119,7 +121,7 @@ pub fn read(cells: &BTreeSet<Cell>, axis: Axis) -> Result<Opening, Fault> {
     }
     Ok(Opening {
         corner: low,
-        axis,
+        front,
         mask,
     })
 }
@@ -157,36 +159,50 @@ fn has_hole(mask: &Mask) -> bool {
 /// A group's number.
 type Group = u32;
 
-/// The panes of one build in their groups, kept as they are laid and taken: a change reads the
-/// groups it touches again and no other.
+/// The panes of one build in their groups, kept as they are laid, turned and taken: a change reads
+/// the groups it touches again and no other. All panes of a group have its front.
 #[derive(Debug, Default, Clone)]
 pub struct Panes {
-    /// The axis and the group of each.
-    panes: BTreeMap<Cell, (Axis, Group)>,
-    groups: BTreeMap<Group, (BTreeSet<Cell>, Result<Opening, Fault>)>,
+    group_of: BTreeMap<Cell, Group>,
+    groups: BTreeMap<Group, Laid>,
     /// The number of the next group.
     next: Group,
 }
 
-impl FromIterator<(Cell, Axis)> for Panes {
-    fn from_iter<I: IntoIterator<Item = (Cell, Axis)>>(cells: I) -> Self {
+#[derive(Debug, Clone)]
+struct Laid {
+    cells: BTreeSet<Cell>,
+    front: Front,
+    read: Result<Opening, Fault>,
+}
+
+/// The order cells come first in, and shapes count in: by y, then x, then z.
+fn first(&[x, y, z]: &Cell) -> (i32, i32, i32) {
+    (y, x, z)
+}
+
+/// The panes of a build as it was saved. A group that has several fronts there has its first
+/// pane's.
+impl FromIterator<(Cell, Front)> for Panes {
+    fn from_iter<I: IntoIterator<Item = (Cell, Front)>>(cells: I) -> Self {
         let mut panes = Self::default();
-        let mut left: BTreeMap<Cell, Axis> = cells.into_iter().collect();
-        while let Some((&first, &axis)) = left.first_key_value() {
-            let group = grown(first, axis, |cell| left.get(&cell) == Some(&axis));
-            for cell in &group {
-                left.remove(cell);
-            }
-            panes.add(group, axis);
+        let mut left: BTreeMap<Cell, Front> = cells.into_iter().collect();
+        while let Some((&start, &front)) = left.first_key_value() {
+            let axis = front.axis();
+            let is_like = |cell| left.get(&cell).is_some_and(|front| front.axis() == axis);
+            let group = grown(start, axis, is_like);
+            let fronts = (group.iter()).filter_map(|cell| Some((*cell, left.remove(cell)?)));
+            let front = fronts.min_by_key(|(cell, _)| first(cell));
+            panes.add(group, front.map_or(Front::default(), |(_, front)| front));
         }
         panes
     }
 }
 
-/// The group of `first`, a pane of the axis `axis`, among the cells that `is_like` it.
-fn grown(first: Cell, axis: Axis, is_like: impl Fn(Cell) -> bool) -> BTreeSet<Cell> {
-    let mut group = BTreeSet::from([first]);
-    let mut next = VecDeque::from([first]);
+/// The group of `start`, a pane one goes through along `axis`, among the cells that `is_like` it.
+fn grown(start: Cell, axis: Axis, is_like: impl Fn(Cell) -> bool) -> BTreeSet<Cell> {
+    let mut group = BTreeSet::from([start]);
+    let mut next = VecDeque::from([start]);
     while let Some(cell) = next.pop_front() {
         for cell in beside(cell, axis).filter(|&cell| is_like(cell)) {
             if group.insert(cell) {
@@ -199,78 +215,111 @@ fn grown(first: Cell, axis: Axis, is_like: impl Fn(Cell) -> bool) -> BTreeSet<Ce
 
 impl Panes {
     pub fn is_empty(&self) -> bool {
-        self.panes.is_empty()
+        self.group_of.is_empty()
     }
 
     /// How many panes there are.
     pub fn len(&self) -> usize {
-        self.panes.len()
+        self.group_of.len()
     }
 
     pub fn has(&self, cell: Cell) -> bool {
-        self.panes.contains_key(&cell)
+        self.group_of.contains_key(&cell)
     }
 
-    /// Every pane with its axis, by its cell.
-    pub fn iter(&self) -> impl Iterator<Item = (Cell, Axis)> + '_ {
-        self.panes.iter().map(|(&cell, &(axis, _))| (cell, axis))
+    fn laid(&self, cell: Cell) -> Option<&Laid> {
+        self.groups.get(self.group_of.get(&cell)?)
     }
 
-    fn add(&mut self, group: BTreeSet<Cell>, axis: Axis) {
+    /// The front of the pane at `cell`.
+    pub fn front(&self, cell: Cell) -> Option<Front> {
+        self.laid(cell).map(|laid| laid.front)
+    }
+
+    /// The cells of the group of the pane at `cell`, itself among them; none without one.
+    pub fn group(&self, cell: Cell) -> impl Iterator<Item = Cell> + '_ {
+        self.laid(cell)
+            .into_iter()
+            .flat_map(|laid| laid.cells.iter().copied())
+    }
+
+    /// Every pane with its front, by its cell.
+    pub fn iter(&self) -> impl Iterator<Item = (Cell, Front)> + '_ {
+        let fronts = self.group_of.iter();
+        fronts.filter_map(|(&cell, number)| Some((cell, self.groups.get(number)?.front)))
+    }
+
+    fn add(&mut self, cells: BTreeSet<Cell>, front: Front) {
         let number = self.next;
         self.next += 1;
-        let panes = group.iter().map(|&cell| (cell, (axis, number)));
-        self.panes.extend(panes);
-        let read = read(&group, axis);
-        self.groups.insert(number, (group, read));
+        self.group_of
+            .extend(cells.iter().map(|&cell| (cell, number)));
+        let read = read(&cells, front);
+        self.groups.insert(number, Laid { cells, front, read });
     }
 
     fn drop_group(&mut self, number: Group) -> BTreeSet<Cell> {
-        let (cells, _) = self
-            .groups
-            .remove(&number)
-            .unwrap_or((BTreeSet::new(), Err(Fault::Small)));
+        let cells = self.groups.remove(&number).map(|laid| laid.cells);
+        let cells = cells.unwrap_or_default();
         for cell in &cells {
-            self.panes.remove(cell);
+            self.group_of.remove(cell);
         }
         cells
     }
 
-    /// A pane of the axis `axis` is at `cell` from now on; whether there was none, or one of the
-    /// other axis.
-    pub fn lay(&mut self, cell: Cell, axis: Axis) -> bool {
-        match self.panes.get(&cell) {
-            Some(&(lies, _)) if lies == axis => return false,
-            Some(_) => _ = self.take(cell),
-            None => {}
+    /// A pane is laid at `cell` with its front to `front`; whether that changed anything.
+    ///
+    /// Beside panes of its layer it takes their front, whichever side it was laid from; between
+    /// groups with different ones, all take that of the first pane there was. On a pane that lies
+    /// it turns that one: with the front to the other side the whole group, which has one front.
+    pub fn lay(&mut self, cell: Cell, front: Front) -> bool {
+        if let Some(lies) = self.front(cell) {
+            if lies == front {
+                return false;
+            }
+            if lies == front.back() {
+                let number = self.group_of[&cell];
+                let cells = self.drop_group(number);
+                self.add(cells, front);
+                return true;
+            }
+            self.take(cell);
         }
-        let like = beside(cell, axis).filter_map(|cell| self.panes.get(&cell));
-        let touched: BTreeSet<Group> = like
-            .filter(|(lies, _)| *lies == axis)
-            .map(|&(_, number)| number)
-            .collect();
+        let axis = front.axis();
+        let beside = beside(cell, axis).filter_map(|cell| {
+            let laid = self.laid(cell).filter(|laid| laid.front.axis() == axis)?;
+            Some((*self.group_of.get(&cell)?, laid))
+        });
+        let touched: BTreeMap<Group, &Laid> = beside.collect();
+        let there = touched.values().filter_map(|laid| {
+            let start = laid.cells.iter().map(first).min()?;
+            Some((start, laid.front))
+        });
+        let front = there.min().map_or(front, |(_, front)| front);
+        let touched: Vec<Group> = touched.into_keys().collect();
         let mut group = BTreeSet::from([cell]);
         for number in touched {
             group.append(&mut self.drop_group(number));
         }
-        self.add(group, axis);
+        self.add(group, front);
         true
     }
 
-    /// The pane at `cell` is taken; whether there was one.
+    /// The pane at `cell` is taken; whether there was one. What is left of its group keeps the
+    /// front.
     pub fn take(&mut self, cell: Cell) -> bool {
-        let Some(&(axis, number)) = self.panes.get(&cell) else {
+        let Some(front) = self.front(cell) else {
             return false;
         };
-        let mut left = self.drop_group(number);
+        let mut left = self.drop_group(self.group_of[&cell]);
         left.remove(&cell);
-        for cell in beside(cell, axis) {
+        for cell in beside(cell, front.axis()) {
             if left.contains(&cell) {
-                let group = grown(cell, axis, |cell| left.contains(&cell));
+                let group = grown(cell, front.axis(), |cell| left.contains(&cell));
                 for cell in &group {
                     left.remove(cell);
                 }
-                self.add(group, axis);
+                self.add(group, front);
             }
         }
         true
@@ -280,7 +329,7 @@ impl Panes {
     /// none ([`Fault::Many`]).
     pub fn shapes(&self) -> Vec<Opening> {
         let mut shapes: Vec<Opening> = (self.groups.values())
-            .filter_map(|(_, read)| read.ok())
+            .filter_map(|laid| laid.read.ok())
             .collect();
         shapes.sort_unstable_by_key(place);
         shapes.truncate(MOST_SHAPES);
@@ -289,8 +338,7 @@ impl Panes {
 
     /// What the group of the pane at `cell` is: a shape, or why it is none. `None` without a pane.
     pub fn at(&self, cell: Cell) -> Option<Result<Opening, Fault>> {
-        let (_, number) = self.panes.get(&cell)?;
-        let (_, read) = self.groups.get(number)?;
+        let read = self.laid(cell)?.read;
         Some(read.and_then(|opening| {
             let counts = (self.groups.len() <= MOST_SHAPES) || self.shapes().contains(&opening);
             if counts {
@@ -303,9 +351,8 @@ impl Panes {
 }
 
 /// The order shapes count in.
-fn place(opening: &Opening) -> (i32, i32, i32, bool) {
-    let [x, y, z] = opening.corner;
-    (y, x, z, opening.axis == Axis::X)
+fn place(opening: &Opening) -> ((i32, i32, i32), bool) {
+    (first(&opening.corner), opening.axis() == Axis::X)
 }
 
 #[cfg(test)]

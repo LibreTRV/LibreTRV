@@ -154,7 +154,7 @@ impl PlotSpec {
 /// The place in the box of the opening's cells that is nearest to `at`.
 fn nearest(opening: &Opening, at: [f32; 3]) -> [f32; 3] {
     let (wide, high) = opening.mask.size();
-    let (_, along) = opening.axis.across();
+    let (_, along) = opening.axis().across();
     let mut size = [1, high, 1];
     size[along] = wide;
     std::array::from_fn(|axis| {
@@ -184,7 +184,7 @@ struct Passage {
 /// the opening: within [`BESIDE`] of its cells, and as much more as it went on from there, since
 /// nobody has to go through at a right angle.
 fn is_in(opening: &Opening, at: [f32; 3]) -> bool {
-    let (across, along) = opening.axis.across();
+    let (across, along) = opening.axis().across();
     let on = (at[across] - opening.middle()).abs();
     let near = |cell: [i32; 3]| {
         let gap = |axis: usize| {
@@ -445,7 +445,7 @@ impl Instance {
     pub(crate) fn steps_through(&self, id: u32) -> Option<(Position, Position)> {
         let mut doors = self.doors.lots.values().flat_map(|lot| &lot.doors);
         let end = doors.find(|door| door.id == id)?.end()?;
-        let (across, along) = end.opening.axis.across();
+        let (across, along) = end.opening.axis().across();
         let mut foot = end.opening.corner.map(|v| v as f32 + 0.5);
         foot[along] += end.opening.mask.0[0].trailing_zeros() as f32;
         foot[1] = end.opening.corner[1] as f32;

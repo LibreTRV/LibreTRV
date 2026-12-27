@@ -122,6 +122,37 @@ impl Axis {
     }
 }
 
+/// The way a pane faces, in quarters: +z, and turned from there +x, -z and -x, as a block does that is
+/// turned so. A doorway has the front of its panes: who goes in at the front of the one end comes
+/// out at the back of the other.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Front(u8);
+
+impl Front {
+    pub const fn of_turn(turns: u8) -> Self {
+        Self(turns & 3)
+    }
+
+    /// 0 to 3.
+    pub const fn turns(self) -> u8 {
+        self.0
+    }
+
+    pub const fn axis(self) -> Axis {
+        Axis::of_turn(self.0)
+    }
+
+    /// This one, turned by so many quarters more.
+    pub const fn turned(self, by: u8) -> Self {
+        Self(self.0.wrapping_add(by) & 3)
+    }
+
+    /// The way its back faces.
+    pub const fn back(self) -> Self {
+        self.turned(2)
+    }
+}
+
 /// Which cells of a layer are open: a row of bits for each height from the lowest up, the lowest
 /// bit for the cell with the lowest number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -168,24 +199,28 @@ impl Mask {
 pub struct Opening {
     /// The cell of the mask's first bit.
     pub corner: Cell,
-    pub axis: Axis,
+    pub front: Front,
     pub mask: Mask,
 }
 
 impl Opening {
+    pub const fn axis(&self) -> Axis {
+        self.front.axis()
+    }
+
     /// Where on its axis the one side ends and the other begins.
     pub fn middle(&self) -> f32 {
-        self.corner[self.axis.across().0] as f32 + 0.5
+        self.corner[self.axis().across().0] as f32 + 0.5
     }
 
     /// Whether a place is on the side of its axis with the larger numbers. Every place is on one.
     pub fn is_past(&self, at: Place) -> bool {
-        at[self.axis.across().0] >= self.middle()
+        at[self.axis().across().0] >= self.middle()
     }
 
     /// Whether a cell is in the same layer as the open ones.
     pub fn is_level(&self, cell: Cell) -> bool {
-        let (across, _) = self.axis.across();
+        let (across, _) = self.axis().across();
         cell[across] == self.corner[across]
     }
 
@@ -199,7 +234,7 @@ impl Opening {
     }
 
     fn has(&self, cell: Cell) -> bool {
-        let (_, along) = self.axis.across();
+        let (_, along) = self.axis().across();
         self.mask
             .has(cell[along] - self.corner[along], cell[1] - self.corner[1])
     }
@@ -210,7 +245,7 @@ impl Opening {
         if self.is_past(from) == self.is_past(to) {
             return None;
         }
-        let (across, _) = self.axis.across();
+        let (across, _) = self.axis().across();
         let part = (self.middle() - from[across]) / (to[across] - from[across]);
         let part = part.clamp(0.0, 1.0);
         let at = std::array::from_fn(|axis| from[axis] + (to[axis] - from[axis]) * part);
@@ -225,22 +260,22 @@ impl Opening {
     /// The same doorway elsewhere.
     pub fn carried(&self, carry: Carry) -> Self {
         let (wide, _) = self.mask.size();
-        let (_, along) = self.axis.across();
+        let (_, along) = self.axis().across();
         let mut last = self.corner;
         last[along] += wide - 1;
         let (one, other) = (carry.cell(self.corner), carry.cell(last));
-        let axis = match (self.axis, carry.turns % 2) {
-            (axis, 0) => axis,
-            (Axis::X, _) => Axis::Z,
-            (Axis::Z, _) => Axis::X,
-        };
-        let (_, along) = axis.across();
+        let front = self.front.turned(carry.turns);
+        let (_, along) = front.axis().across();
         let (corner, mask) = if one[along] <= other[along] {
             (one, self.mask)
         } else {
             (other, self.mask.mirrored())
         };
-        Self { corner, axis, mask }
+        Self {
+            corner,
+            front,
+            mask,
+        }
     }
 }
 
@@ -274,9 +309,9 @@ impl End {
     /// larger numbers, if it goes `past`, or to the other: as [`Opening::is_past`].
     pub fn side(&self, past: bool) -> bool {
         let mut way = [0; 3];
-        way[self.opening.axis.across().0] = if past { 1 } else { -1 };
+        way[self.opening.axis().across().0] = if past { 1 } else { -1 };
         let there = Carry::new(self.leads.turns.into(), [0; 3]).cell(way);
-        there[self.back().opening.axis.across().0] > 0
+        there[self.back().opening.axis().across().0] > 0
     }
 
     /// Where someone is that has gone past the middle of this end to `at`, on the side of larger
@@ -284,7 +319,7 @@ impl End {
     pub fn come_out(&self, at: Place, past: bool) -> Place {
         let mut out = self.leads.place(at);
         let there = self.back().opening;
-        let (across, _) = there.axis.across();
+        let (across, _) = there.axis().across();
         let way = if self.side(past) { 1.0 } else { -1.0 };
         if ((out[across] - there.middle()) * way).abs() < OUT {
             out[across] = there.middle() + way * OUT;
@@ -298,12 +333,12 @@ mod tests {
     use super::*;
 
     /// A flag: three wide, four high, with a corner out.
-    fn flag(axis: Axis) -> Opening {
+    fn flag(front: u8) -> Opening {
         let mut mask = Mask::rectangle(3, 4).unwrap();
         mask.0[3] = 0b011;
         Opening {
             corner: [-20, 7, 5],
-            axis,
+            front: Front::of_turn(front),
             mask,
         }
     }
@@ -346,10 +381,10 @@ mod tests {
 
     #[test]
     fn the_other_end_opens_the_same_cells() {
-        for axis in [Axis::X, Axis::Z] {
-            let near = flag(axis);
+        for near in (0..4).map(flag) {
             for carry in carries() {
                 let far = near.carried(carry);
+                assert_eq!(far.front, near.front.turned(carry.turns()));
                 for (x, y, z) in (0..18 * 18 * 18).map(|i| (i % 18, i / 18 % 18, i / 324)) {
                     let cell = [x - 26, y, z];
                     let there = carry.cell(cell);
@@ -372,7 +407,7 @@ mod tests {
 
     #[test]
     fn one_goes_through_an_open_cell_only_and_once() {
-        let door = flag(Axis::Z);
+        let door = flag(0);
         let through = |x: f32, y: f32| door.lets_through([x, y, 4.0], [x, y, 7.0]);
         assert!(through(-19.9, 7.1) && through(-17.1, 7.1) && through(-18.5, 10.9));
         assert!(!through(-20.1, 7.1) && !through(-16.9, 7.1), "beside it");
@@ -396,11 +431,11 @@ mod tests {
 
     #[test]
     fn who_has_come_out_is_out() {
-        for axis in [Axis::X, Axis::Z] {
-            let (across, _) = axis.across();
+        for front in 0..4 {
+            let (across, _) = Axis::of_turn(front).across();
             for carry in carries() {
                 let end = End {
-                    opening: flag(axis),
+                    opening: flag(front),
                     leads: carry,
                 };
                 let far = end.back();
@@ -431,10 +466,7 @@ mod tests {
         assert!(Mask::rectangle(0, 3).is_none() && Mask::rectangle(3, 17).is_none());
         let whole = Mask::rectangle(16, 16).unwrap();
         assert_eq!(whole, Mask([u16::MAX; 16]));
-        assert_eq!(
-            (whole.size(), flag(Axis::X).mask.size()),
-            ((16, 16), (3, 4))
-        );
+        assert_eq!((whole.size(), flag(1).mask.size()), ((16, 16), (3, 4)));
         assert!(!whole.has(16, 0) && !whole.has(-1, 0) && !whole.has(0, 16));
     }
 }

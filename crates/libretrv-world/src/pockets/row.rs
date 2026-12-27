@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use libretrv_content::portals::{PANE, PANE_ITEM};
 use libretrv_doors::shapes::Panes;
-use libretrv_doors::{Axis, Carry, Opening};
+use libretrv_doors::{Carry, Front, Opening};
 use libretrv_store::{Aabb, AccountId, Actor, Store, WorldId, WorldKind};
 
 use super::*;
@@ -75,11 +75,62 @@ impl Build {
     /// The shapes its panes make, read anew from every cell.
     fn shapes(&self, pane: Block) -> Vec<Opening> {
         let cells = self.cells.iter().filter(|(_, (block, _))| *block == pane);
-        let faced = |(at, (_, turns)): (&At, &(Block, u8))| {
-            let axis = if turns % 2 == 0 { Axis::Z } else { Axis::X };
-            (at.map(|v| v as i32), axis)
-        };
+        let faced =
+            |(at, (_, turns)): (&At, &(Block, u8))| (at.map(|v| v as i32), Front::of_turn(*turns));
         cells.map(faced).collect::<Panes>().shapes()
+    }
+
+    /// The cells of the panes `pane` that hang together with one at `at` in its layer, which one goes
+    /// through along z where `turns` is even: `at` itself, if one is there, the first.
+    fn group(&self, at: At, turns: u8, pane: Block) -> BTreeSet<At> {
+        let is_like = |at: &At| {
+            let lies = self.cells.get(at);
+            lies.is_some_and(|(block, its)| *block == pane && its % 2 == turns % 2)
+        };
+        let (mut group, mut next) = (BTreeSet::new(), vec![at]);
+        while let Some([x, y, z]) = next.pop() {
+            if !is_like(&[x, y, z]) || !group.insert([x, y, z]) {
+                continue;
+            }
+            next.extend([[x, y + 1, z], [x, y.wrapping_sub(1), z]]);
+            if turns.is_multiple_of(2) {
+                next.extend([[x + 1, y, z], [x.wrapping_sub(1), y, z]]);
+            } else {
+                next.extend([[x, y, z + 1], [x, y, z.wrapping_sub(1)]]);
+            }
+        }
+        group
+    }
+
+    /// Its owner lays a pane at `at` turned so, on an empty cell or on one that lies: all that hang
+    /// together there have one front after it. Whether several had two before.
+    fn lay_pane(&mut self, at: At, turns: u8, pane: Block) -> bool {
+        let mut group = self.group(at, turns, pane);
+        let front = if group.is_empty() {
+            // What it joins, by the four cells beside it: the front of the first of all those.
+            let [x, y, z] = at;
+            let (dx, dz) = if turns.is_multiple_of(2) {
+                (1, 0)
+            } else {
+                (0, 1)
+            };
+            let beside = [
+                [x, y + 1, z],
+                [x, y.wrapping_sub(1), z],
+                [x + dx, y, z + dz],
+                [x.wrapping_sub(dx), y, z.wrapping_sub(dz)],
+            ];
+            group.extend(beside.iter().flat_map(|at| self.group(*at, turns, pane)));
+            let first = group.iter().min_by_key(|[x, y, z]| (*y, *x, *z));
+            first.map_or(turns, |first| self.cells[first].1)
+        } else {
+            turns
+        };
+        let mixed = group.iter().any(|at| self.cells[at].1 != front);
+        for at in group.into_iter().chain([at]) {
+            self.cells.insert(at, (pane, front));
+        }
+        mixed || front != turns
     }
 
     /// The block it shows at `at`.
@@ -427,6 +478,13 @@ enum Step {
         nth: usize,
         turns: u8,
     },
+    /// `who` has the shape that the `nth` pane of `of`'s build of `slot` is of turned round.
+    TurnRound {
+        who: usize,
+        of: usize,
+        slot: usize,
+        nth: usize,
+    },
     Walk {
         who: usize,
         to: Goal,
@@ -483,7 +541,7 @@ struct Row {
 }
 
 /// What a row is there for: one in which it never came about proves nothing.
-const TOLD: [&str; 27] = [
+const TOLD: [&str; 29] = [
     "an owner leaves with pockets standing",
     "a slot that was a pocket stands in the other world next",
     "a pocket's save fails",
@@ -511,6 +569,8 @@ const TOLD: [&str; 27] = [
     "somebody is shown in a moment what is behind a door",
     "somebody looks on through a door that closed",
     "a pane is turned where it lies, for nothing",
+    "panes take one front",
+    "a shape is turned round",
 ];
 
 /// Three registries over one database, each with a connection of its own: two that hold a world
@@ -682,7 +742,7 @@ impl Row {
             let step = if away[who] && dice.below(2) == 0 {
                 8
             } else {
-                dice.below(27)
+                dice.below(29)
             };
             return match step {
                 0..7 => Step::Lay {
@@ -716,6 +776,12 @@ impl Row {
                     beside: dice.below(5) == 0,
                 },
                 17 => Step::Twin { who, slot: any },
+                27..29 => Step::TurnRound {
+                    who,
+                    of,
+                    slot: if of == who { slot } else { its },
+                    nth: dice.below(8),
+                },
                 24..27 => Step::Turn {
                     who,
                     of,
@@ -1131,6 +1197,7 @@ impl Row {
                     self.edit(who, (of, slot), at, (pane, turns));
                 }
             }
+            Step::TurnRound { who, of, slot, nth } => self.turn_round(who, (of, slot), nth),
             Step::Walk { who, to } => self.walk(who, to),
             Step::Cross { who, nth, beside } => self.cross(who, nth, beside),
             Step::Twin { who, slot } => self.twin(who, slot, now),
@@ -1174,8 +1241,8 @@ impl Row {
             {
                 self.tells("a pane is turned the other way in its cell");
             }
-            // One that lies across is turned where it lies, now and then; any other goes first.
-            let turns = lies.zip(wanted).is_some_and(|(a, b)| a % 2 != b % 2);
+            // One that faces otherwise is turned where it lies, now and then; else it goes first.
+            let turns = lies.zip(wanted).is_some_and(|(a, b)| a != b);
             if lies.is_some() && !(turns && n % 2 == 0) {
                 self.edit(who, (who, slot), at, air);
             }
@@ -1184,6 +1251,31 @@ impl Row {
                 let turns = (turns + spec.facing) % 4;
                 self.edit(who, (who, slot), at, (pane, turns));
             }
+        }
+    }
+
+    fn turn_round(&mut self, who: usize, (of, slot): (usize, usize), nth: usize) {
+        let Some((world, spec)) = self.lot(of, slot) else {
+            return;
+        };
+        if self.owners[who].world != Some(world) {
+            return;
+        }
+        let pane = self.pane();
+        let build = self.owners[of].slots[slot].build();
+        let panes = build.cells.iter().filter(|(_, (block, _))| *block == pane);
+        let panes: Vec<(At, u8)> = panes.map(|(at, (_, turns))| (*at, *turns)).collect();
+        // Past them all a cell with none.
+        let (at, turns) = (panes.get(nth).copied()).unwrap_or(([8, FLOOR - 1, 8], 0));
+        let held = self.stocked(who);
+        let session = self.owners[who].session;
+        let pos = Self::cell(&spec, at);
+        let turned = self.threads[world].turn_shape(session, pos);
+        assert_eq!(self.threads[world].held_count(session, PANE_ITEM), held);
+        assert_eq!(turned.is_ok(), of == who && nth < panes.len());
+        if turned.is_ok() {
+            self.builds(who, slot).lay_pane(at, (turns + 2) % 4, pane);
+            self.tells("a shape is turned round");
         }
     }
 
@@ -1250,7 +1342,7 @@ impl Row {
         };
         let (session, account) = (self.owners[who].session, self.owners[of].account);
         // Its feet a little beyond the middle of the door's lowest cell, on either side.
-        let (across, along) = door.opening.axis.across();
+        let (across, along) = door.opening.axis().across();
         let mut at = door.opening.corner.map(|v| v as f32 + 0.5);
         at[1] = door.opening.corner[1] as f32;
         at[along] += door.opening.mask.0[0].trailing_zeros() as f32;
@@ -1670,7 +1762,7 @@ impl Row {
                 assert_eq!(doors.len(), own.len(), "{who}'s {slot}");
                 let cells: BTreeSet<[i32; 3]> = own.iter().flat_map(Opening::cells).collect();
                 let has_behind = |shape: &Opening| {
-                    let (across, _) = shape.axis.across();
+                    let (across, _) = shape.axis().across();
                     let behind = shape.cells().filter(|cell| {
                         let mut cell = *cell;
                         cell[across] += 1;
@@ -1958,18 +2050,27 @@ impl Row {
         } else {
             (turns + 4 - spec.facing) % 4
         };
-        let across = is_pane && same && build.cells[&at].1 % 2 != turns % 2;
+        let turned = is_pane && same && build.cells[&at].1 != turns;
         if taken || same {
             assert!(edited.is_err() || edited.unwrap().change.is_none());
         }
-        if across && !taken {
+        if turned && !taken {
             self.tells("a pane is turned where it lies, for nothing");
         } else if taken || same {
             return;
         }
+        let pane = self.pane();
         let build = self.builds(who, slot);
-        build.cells.insert(at, (block, turns));
+        let joins = if is_pane {
+            build.lay_pane(at, turns, pane)
+        } else {
+            build.cells.insert(at, (block, turns));
+            false
+        };
         build.plants.remove(&at);
+        if joins {
+            self.tells("panes take one front");
+        }
     }
 
     /// How many panes `who`, who is in a world, has in its bag, some always.
@@ -2331,7 +2432,7 @@ fn five_builds_through_a_long_row() {
     eprintln!("a new row: POCKETS_SEED={fresh}");
     let seeds = [1, 2, 3, 4, 5, fresh];
     let told = std::thread::scope(|scope| {
-        let rows = seeds.map(|seed| scope.spawn(move || play(seed, 2500)));
+        let rows = seeds.map(|seed| scope.spawn(move || play(seed, 3500)));
         rows.map(|row| {
             row.join()
                 .unwrap_or_else(|panic| std::panic::resume_unwind(panic))

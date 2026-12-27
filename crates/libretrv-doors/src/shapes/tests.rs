@@ -1,5 +1,5 @@
 use super::*;
-use crate::{Carry, Place};
+use crate::Place;
 
 /// Cells of a layer, along it and up.
 type Flat = BTreeSet<(i32, i32)>;
@@ -83,8 +83,17 @@ fn slowly(flat: &Flat) -> Vec<(Flat, Result<(), Fault>)> {
     checked.collect()
 }
 
-/// Every outline of up to 4 by 4 cells, on both axes, against the slow way; and which of them are
-/// alike, told by laying what one sees from the fixed side out by hand.
+/// How far to the right each cell is for somebody that stands before the front `front` of a layer and
+/// looks at it: who looks along +z has +x at the right, and so on round.
+fn to_the_right(front: Front, [x, _, z]: Cell) -> i32 {
+    let (dx, dz) = [(0, 1), (1, 0), (0, -1), (-1, 0)][usize::from(front.turns())];
+    let look = (-dx, -dz);
+    let right = (look.1, -look.0);
+    x * right.0 + z * right.1
+}
+
+/// Every outline of up to 4 by 4 cells, with each of the four fronts, against the slow way; and what
+/// each is known by, told by laying out by hand what one sees from its front.
 #[test]
 fn every_small_outline_is_read_as_the_rules_say() {
     let mut shapes = 0;
@@ -94,187 +103,231 @@ fn every_small_outline_is_read_as_the_rules_say() {
             .map(|at| (at % 4, at / 4))
             .collect();
         let slow = slowly(&flat);
-        for (axis, at) in [(Axis::Z, [-3, 60, 7]), (Axis::X, [5, 0, -9])] {
+        for front in (0..4).map(Front::of_turn) {
+            let (axis, at) = (front.axis(), [-3, 60, 7]);
             let cells = laid(&flat, axis, at).into_iter();
-            let panes: Panes = cells.map(|cell| (cell, axis)).collect();
+            let panes: Panes = cells.map(|cell| (cell, front)).collect();
             assert_eq!(panes.groups.len(), slow.len(), "{flat:?}");
             for (group, expected) in &slow {
                 let cells = laid(group, axis, at);
                 let read = panes.at(*cells.first().unwrap()).unwrap();
-                assert_eq!(read.map(|_| ()), *expected, "{group:?} {axis:?}");
+                assert_eq!(read.map(|_| ()), *expected, "{group:?} {front:?}");
                 let Ok(opening) = read else { continue };
                 shapes += 1;
-                assert_eq!(opening.axis, axis);
+                assert_eq!(opening.front, front);
                 assert_eq!(opening.cells().collect::<BTreeSet<_>>(), cells);
-                // To the right are larger x, or smaller z.
-                let right = |&(along, up): &(i32, i32)| match axis {
-                    Axis::Z => (along, up),
-                    Axis::X => (-along, up),
-                };
-                let seen = at_corner(&group.iter().map(right).collect());
+                let seen = cells
+                    .iter()
+                    .map(|&cell| (to_the_right(front, cell), cell[1]));
+                let seen = at_corner(&seen.collect());
                 let outline = opening.outline().0;
                 let bits = (0..16).flat_map(|up| (0..16).map(move |along| (along, up)));
                 let bits = bits.filter(|&(a, u)| outline[u as usize] >> a & 1 == 1);
-                assert_eq!(bits.collect::<Flat>(), seen, "{axis:?}");
+                assert_eq!(bits.collect::<Flat>(), seen, "{front:?}");
             }
         }
     }
     assert!(shapes > 50_000, "{shapes}");
 }
 
-fn shape(rows: &[&str], axis: Axis, at: Cell) -> Opening {
-    let flat: Flat = rows
-        .iter()
-        .rev()
-        .enumerate()
-        .flat_map(|(up, row)| {
-            let row = row.char_indices().filter(|(_, c)| *c == '#');
-            row.map(move |(along, _)| (along as i32, up as i32))
-        })
-        .collect();
-    read(&laid(&flat, axis, at), axis).unwrap()
+/// The shape one sees as `rows` before its front, that at `front`, its corner at `at`.
+fn shape(rows: &[&str], front: u8, at: Cell) -> Opening {
+    let front = Front::of_turn(front);
+    let wide = rows[0].len() as i32;
+    let mut cells = BTreeSet::new();
+    for (up, row) in rows.iter().rev().enumerate() {
+        for (n, _) in row.char_indices().filter(|(_, c)| *c == '#') {
+            // Whichever of the layer's cells is so far to the right.
+            let cell = |along| laid(&Flat::from([(along, up as i32)]), front.axis(), at);
+            let place = |along| to_the_right(front, *cell(along).first().unwrap());
+            let least = (0..wide).map(place).min().unwrap();
+            let along = (0..wide).find(|along| place(*along) - least == n as i32);
+            cells.append(&mut cell(along.unwrap()));
+        }
+    }
+    read(&cells, front).unwrap()
 }
 
 const FLAG: [&str; 4] = ["###", "## ", "#  ", "#  "];
 const GALF: [&str; 4] = ["###", " ##", "  #", "  #"];
 
-/// Mirrored and turned shapes are others; the same one is itself wherever it is laid, along the
-/// other axis as one sees it from there.
+/// Mirrored and turned shapes are others; the same one is itself wherever it is laid and whichever
+/// way it faces, as one sees it from its front.
 #[test]
 fn a_mirror_image_is_another_shape() {
-    let flag = shape(&FLAG, Axis::Z, [0, 0, 0]);
-    let same = [
-        shape(&FLAG, Axis::Z, [9, 140, 3]),
-        // Seen looking along +x, the right is -z: laid by z, it is the other way round.
-        shape(&GALF, Axis::X, [4, 7, 2]),
-    ];
-    assert!(same.iter().all(|other| other.outline() == flag.outline()));
-    let others = [
-        shape(&GALF, Axis::Z, [0, 0, 0]),
-        shape(&FLAG, Axis::X, [0, 0, 0]),
-        // Upside down, and on its side.
-        shape(&["#  ", "#  ", "## ", "###"], Axis::Z, [0, 0, 0]),
-        shape(&["####", "##  ", "#   "], Axis::Z, [0, 0, 0]),
-        shape(&["  ##", "####"], Axis::Z, [0, 0, 0]),
-    ];
-    for other in others {
-        assert_ne!(other.outline(), flag.outline(), "{other:?}");
-        assert_eq!(flag.leads_to(&other), None);
+    for front in 0..4 {
+        let flag = shape(&FLAG, front, [0, 0, 0]);
+        for other in 0..4 {
+            let same = shape(&FLAG, other, [9, 140, 3]);
+            assert_eq!(same.outline(), flag.outline(), "{front} {other}");
+            for rows in [
+                &GALF[..],
+                // Upside down, and on its side.
+                &["#  ", "#  ", "## ", "###"],
+                &["####", "##  ", "#   "],
+                &["  ##", "####"],
+            ] {
+                let another = shape(rows, other, [0, 0, 0]);
+                assert_ne!(another.outline(), flag.outline(), "{another:?}");
+                assert_eq!(flag.leads_to(&another), None);
+            }
+        }
+        // From behind it is its mirror image: laid the other way round it is another.
+        let round = flag.turned_round();
+        assert_eq!(round.outline(), shape(&GALF, front, [0, 0, 0]).outline());
+        // One that is the same seen from behind is alike either way round.
+        let arch = shape(&["###", "# #"], front, [1, 2, 3]);
+        assert_eq!(arch.turned_round().outline(), arch.outline());
     }
-    // One that is the same seen from behind is alike either way round.
-    let arch = ["###", "# #"];
-    let arches = [Axis::Z, Axis::X].map(|axis| shape(&arch, axis, [1, 2, 3]).outline());
-    assert_eq!(arches[0], arches[1]);
 }
 
-/// Straight on: who goes in at the fixed side comes out going away from the other's fixed side, at
-/// the cell of the same place in the shape, and back the same way.
+/// Who goes in at the front comes out at the back of the other, going the way that faces, at the
+/// cell of the same place in the shape; who goes in at the back comes out at the front; and back the
+/// same way.
 #[test]
-fn a_doorway_leads_straight_on() {
-    let ends = [
-        shape(&FLAG, Axis::Z, [2, 5, 9]),
-        shape(&FLAG, Axis::Z, [90, 60, -31]),
-        shape(&GALF, Axis::X, [-14, 5, 3]),
-        shape(&GALF, Axis::X, [3, 90, 40]),
-    ];
-    // Which way one looks from the fixed side, and which way the right is.
-    let looks = |axis: Axis| -> (Place, Cell) {
-        match axis {
-            Axis::Z => ([0.0, 0.0, 1.0], [1, 0, 0]),
-            Axis::X => ([1.0, 0.0, 0.0], [0, 0, -1]),
-        }
+fn a_doorway_leads_in_at_the_front_and_out_at_the_back() {
+    let places = [[2, 5, 9], [90, 60, -31], [-14, 5, 3], [3, 90, 40]];
+    let faces = |front: Front| -> Place {
+        let (x, z) = [(0.0, 1.0), (1.0, 0.0), (0.0, -1.0), (-1.0, 0.0)][usize::from(front.turns())];
+        [x, 0.0, z]
     };
-    for one in &ends {
-        for other in &ends {
-            let end = one.leads_to(other).unwrap();
-            assert_eq!(end.back().opening, *other);
-            assert_eq!(other.leads_to(one).unwrap(), end.back());
-            let ((into, right), (on, its_right)) = (looks(one.axis), looks(other.axis));
-            assert_eq!(end.leads.way(into), on);
-            let turn = Carry::new(end.leads.turns().into(), [0; 3]);
-            assert_eq!(turn.cell(right), its_right);
-            let cells: BTreeSet<Cell> = one.cells().map(|cell| end.leads.cell(cell)).collect();
-            assert_eq!(cells, other.cells().collect());
-        }
+    let against = |way: Place| way.map(|v| -v + 0.0);
+    for (one, other) in (0..16).map(|n| (n % 4, n / 4)) {
+        let a = shape(&FLAG, one, places[usize::from(one)]);
+        let b = shape(&FLAG, other, places[usize::from(other)]);
+        let end = a.leads_to(&b).unwrap();
+        assert_eq!(end.back().opening, b);
+        assert_eq!(b.leads_to(&a).unwrap(), end.back());
+        assert_eq!(end.leads.turns(), (4 + other - one) % 4);
+        // Into the front is against the way it faces, and out of the back is as well.
+        let out = end.leads.way(against(faces(a.front))).map(|v| v + 0.0);
+        assert_eq!(out, against(faces(b.front)), "{one} {other}");
+        // A step before the front of the one is one behind the back of the other.
+        let [x, y, z] = a.corner.map(|v| v as f32 + 0.5);
+        let [dx, _, dz] = faces(a.front);
+        let before = [x + dx, y, z + dz];
+        let there = end.leads.place(before);
+        let (across, _) = b.axis().across();
+        let side = there[across] - b.middle();
+        assert!(
+            (side - faces(b.front)[across]).abs() < 1e-4,
+            "{one} {other}: {side}"
+        );
+        let cells: BTreeSet<Cell> = a.cells().map(|cell| end.leads.cell(cell)).collect();
+        assert_eq!(cells, b.cells().collect());
     }
-    // Two parallel ones differ by a shift alone, two at a right angle by the one quarter turn.
-    let turns = |a: usize, b: usize| ends[a].leads_to(&ends[b]).unwrap().leads.turns();
-    assert_eq!(
-        [turns(0, 1), turns(2, 3), turns(0, 2), turns(2, 0)],
-        [0, 0, 1, 3]
-    );
 }
 
 #[test]
 fn each_fault_has_its_name() {
-    let fault = |cells: &[Cell], axis| read(&cells.iter().copied().collect(), axis).unwrap_err();
-    let sheet = |wide, high, axis| {
+    let fault = |cells: &[Cell], front| read(&cells.iter().copied().collect(), front).unwrap_err();
+    let sheet = |wide, high, front: Front| {
         let flat = (0..wide).flat_map(|along| (0..high).map(move |up| (along, up)));
-        laid(&flat.collect(), axis, [3, 7, -5])
+        laid(&flat.collect(), front.axis(), [3, 7, -5])
     };
-    for axis in [Axis::X, Axis::Z] {
-        let of = |wide, high| read(&sheet(wide, high, axis), axis).map(|_| ());
+    for front in (0..4).map(Front::of_turn) {
+        let of = |wide, high| read(&sheet(wide, high, front), front).map(|_| ());
         assert_eq!([of(1, 1), of(5, 1), of(1, 5)], [Err(Fault::Small); 3]);
         assert_eq!([of(17, 2), of(2, 17)], [Err(Fault::Large); 2]);
         assert_eq!([of(2, 2), of(16, 16)], [Ok(()); 2]);
     }
-    let layer = sheet(3, 3, Axis::Z);
+    let front = Front::of_turn(2);
+    let layer = sheet(3, 3, front);
     let ring: Vec<Cell> = (layer.iter().copied())
         .filter(|cell| *cell != [4, 8, -5])
         .collect();
-    assert_eq!(fault(&ring, Axis::Z), Fault::Hole);
+    assert_eq!(fault(&ring, front), Fault::Hole);
     // Shut in but for a corner, past which one can't get side by side.
     let leaky: Vec<Cell> = (ring.iter().copied())
         .filter(|cell| *cell != [3, 7, -5])
         .collect();
-    assert_eq!(fault(&leaky, Axis::Z), Fault::Hole);
+    assert_eq!(fault(&leaky, front), Fault::Hole);
     // A bay open to the top.
     let bay = ring.iter().copied().filter(|cell| *cell != [4, 9, -5]);
-    assert!(read(&bay.collect(), Axis::Z).is_ok());
+    assert!(read(&bay.collect(), front).is_ok());
 }
 
-/// Panes that touch side by side in their layer are one group. Those that meet at an edge or a
-/// corner are two, and so are those of the next layer or of the other axis.
+/// Two by two panes that face `front`.
+fn door(at: Cell, front: u8) -> impl Iterator<Item = (Cell, Front)> {
+    let front = Front::of_turn(front);
+    let flat = Flat::from([(0, 0), (1, 0), (0, 1), (1, 1)]);
+    let cells = laid(&flat, front.axis(), at).into_iter();
+    cells.map(move |cell| (cell, front))
+}
+
+/// Panes that touch side by side in their layer are one group, also where they were laid from the
+/// two sides of it. Those that meet at an edge or a corner are two, and so are those of the next
+/// layer, facing alike or back to back, and those round a corner.
 #[test]
 fn touching_shapes_are_one() {
-    let door = |[x, y, z]: Cell, axis| {
-        let flat = Flat::from([(0, 0), (1, 0), (0, 1), (1, 1)]);
-        let cells = laid(&flat, axis, [x, y, z]).into_iter();
-        cells.map(move |cell| (cell, axis))
-    };
-    let sizes = |other: Cell, axis| {
-        let both = door([0, 0, 0], Axis::Z).chain(door(other, axis));
-        let panes: Panes = both.collect();
+    let sizes = |other: Cell, front| {
+        let panes: Panes = door([0, 0, 0], 0).chain(door(other, front)).collect();
         let shapes = panes.shapes().into_iter();
         shapes.map(|shape| shape.mask.size()).collect::<Vec<_>>()
     };
     let two = [(2, 2); 2];
-    assert_eq!(sizes([3, 0, 0], Axis::Z), two, "a cell between");
-    assert_eq!(sizes([2, 0, 0], Axis::Z), [(4, 2)]);
-    assert_eq!(sizes([0, 2, 0], Axis::Z), [(2, 4)]);
-    assert_eq!(sizes([2, 2, 0], Axis::Z), two, "at a corner");
-    for layer in [-1, 1, 2] {
-        assert_eq!(sizes([0, 0, layer], Axis::Z), two, "in layer {layer}");
+    for front in [0, 2] {
+        assert_eq!(sizes([3, 0, 0], front), two, "a cell between");
+        assert_eq!(sizes([2, 0, 0], front), [(4, 2)]);
+        assert_eq!(sizes([0, 2, 0], front), [(2, 4)]);
+        assert_eq!(sizes([2, 2, 0], front), two, "at a corner");
+        for layer in [-1, 1, 2] {
+            assert_eq!(sizes([0, 0, layer], front), two, "in layer {layer}");
+        }
+        // Round a corner, and both sides of one.
+        assert_eq!(sizes([2, 0, 0], front + 1), two);
+        assert_eq!(sizes([0, 0, 1], front + 1), two);
     }
-    // Round a corner, and both sides of one.
-    assert_eq!(sizes([2, 0, 0], Axis::X), two);
-    assert_eq!(sizes([0, 0, 1], Axis::X), two);
     // A layer of panes that all face along it is so many columns, each too narrow.
-    let mut panes: Panes = door([0, 0, 0], Axis::Z).collect();
-    for (cell, _) in door([0, 0, 0], Axis::Z) {
-        assert!(panes.lay(cell, Axis::X), "turned");
+    let mut panes: Panes = door([0, 0, 0], 0).collect();
+    for (cell, _) in door([0, 0, 0], 0) {
+        assert!(panes.lay(cell, Front::of_turn(3)), "turned");
     }
     assert_eq!((panes.len(), panes.shapes()), (4, Vec::new()));
     assert_eq!(panes.at([1, 1, 0]), Some(Err(Fault::Small)));
 }
 
+/// A group has one front: of those that differ in a save the first pane's, of those that a pane
+/// joins the first group's, and a pane laid beside takes it. Turned round, all of it is.
+#[test]
+fn a_group_has_one_front() {
+    let fronts =
+        |panes: &Panes| -> BTreeSet<u8> { panes.iter().map(|(_, front)| front.turns()).collect() };
+    let [ahead, behind] = [0, 2].map(Front::of_turn);
+    let of = |low: Front, others: Front| -> Panes {
+        let cells = [([0, 0, 0], low), ([1, 0, 0], others), ([0, 1, 0], others)];
+        cells.into_iter().collect()
+    };
+    assert_eq!(fronts(&of(ahead, behind)), [0].into());
+    assert_eq!(fronts(&of(behind, ahead)), [2].into());
+
+    let mut panes = of(ahead, ahead);
+    assert!(
+        panes.lay([1, 1, 0], behind) && !panes.lay([1, 1, 0], ahead),
+        "from behind"
+    );
+    // Also under the first one: it was there before.
+    assert!(panes.lay([0, -1, 0], behind));
+    assert_eq!(fronts(&panes), [0].into());
+    // Another group, joined by a pane between: all take that of the lower.
+    assert!(panes.lay([4, 0, 0], behind) && panes.lay([3, 0, 0], behind));
+    assert_eq!(fronts(&panes), [0, 2].into());
+    assert!(panes.lay([2, 0, 0], behind));
+    assert_eq!(fronts(&panes), [0].into());
+    assert_eq!(panes.group([4, 0, 0]).count(), 8);
+    // One pane turned round turns all, what is broken off keeps its front.
+    let before = panes.at([0, 0, 0]).unwrap().unwrap();
+    assert!(panes.lay([4, 0, 0], behind));
+    assert_eq!(panes.at([0, 0, 0]), Some(Ok(before.turned_round())));
+    assert!(panes.take([2, 0, 0]));
+    assert_eq!((fronts(&panes), panes.len()), ([2].into(), 7));
+}
+
 /// A build has sixteen shapes at most, the lowest; one more counts when one of them goes.
 #[test]
 fn a_build_has_so_many_shapes() {
-    let doors = (0..20).map(|n| [n % 5 * 3, n / 5 * 3, 0]);
-    let door = |[x, y, z]: Cell| (0..2).flat_map(move |a| (0..2).map(move |u| [x + a, y + u, z]));
-    let cells = doors.flat_map(door).map(|cell| (cell, Axis::Z));
-    let mut panes: Panes = cells.collect();
+    let doors = (0..20).flat_map(|n| door([n % 5 * 3, n / 5 * 3, 0], 2));
+    let mut panes: Panes = doors.collect();
     assert_eq!(panes.shapes().len(), MOST_SHAPES);
     let sixteenth = [0, 9, 0];
     assert!(panes.at(sixteenth).unwrap().is_ok());
@@ -292,7 +345,7 @@ fn a_build_has_so_many_shapes() {
 }
 
 /// However panes are laid, turned and taken, the groups are those one finds that looks at them all
-/// anew, and those the slow way finds in each layer of each axis.
+/// anew, and those the slow way finds in each layer of each axis, each with one front.
 #[test]
 fn a_change_reads_what_reading_anew_does() {
     let mut seed = 7_u64;
@@ -302,45 +355,53 @@ fn a_change_reads_what_reading_anew_does() {
             .wrapping_add(1_442_695_040_888_963_407);
         (seed >> 33) % sides
     };
-    let (mut turned, mut shapes) = (0, 0);
+    let (mut across, mut round, mut shapes) = (0, 0, 0);
     for _ in 0..40 {
-        let (mut panes, mut cells) = (Panes::default(), BTreeMap::new());
+        let mut panes = Panes::default();
         for _ in 0..400 {
             let cell = [dice(4), dice(4), dice(4)].map(|at| at as i32 - 1);
+            let (lies, len) = (panes.front(cell), panes.len());
             if dice(5) < 3 {
-                let axis = Axis::of_turn(dice(4) as u8);
-                let before = cells.insert(cell, axis);
-                turned += usize::from(before.is_some_and(|before| before != axis));
-                assert_eq!(panes.lay(cell, axis), before != Some(axis));
+                let front = Front::of_turn(dice(4) as u8);
+                across += usize::from(lies.is_some_and(|lies| lies.axis() != front.axis()));
+                round += usize::from(lies == Some(front.back()));
+                assert_eq!(panes.lay(cell, front), lies != Some(front));
+                assert_eq!(panes.len(), len + usize::from(lies.is_none()));
+                let now = panes.front(cell).unwrap();
+                assert_eq!(now.axis(), front.axis());
+                // Alone, or turned where it lay, it faces as it was told to.
+                let told = panes.group(cell).count() == 1 || lies == Some(front.back());
+                assert!(now == front || !told);
             } else {
-                assert_eq!(panes.take(cell), cells.remove(&cell).is_some());
+                assert_eq!(panes.take(cell), lies.is_some());
+                assert_eq!(panes.len(), len - usize::from(lies.is_some()));
             }
-            assert!(
-                panes
-                    .iter()
-                    .eq(cells.iter().map(|(&cell, &axis)| (cell, axis)))
-            );
-            let anew: Panes = cells.iter().map(|(&cell, &axis)| (cell, axis)).collect();
+            let cells: BTreeMap<Cell, Front> = panes.iter().collect();
+            let anew: Panes = cells.iter().map(|(&cell, &front)| (cell, front)).collect();
+            assert!(panes.iter().eq(anew.iter()));
             assert_eq!(panes.shapes(), anew.shapes());
-            for (axis, layer) in [Axis::Z, Axis::X]
-                .into_iter()
-                .flat_map(|axis| (-1..3).map(move |at| (axis, at)))
-            {
-                let (across, along) = axis.across();
-                let flat = cells
-                    .iter()
-                    .filter(|(cell, lies)| **lies == axis && cell[across] == layer);
+            let layers = [Axis::Z, Axis::X].into_iter();
+            for (axis, layer) in layers.flat_map(|axis| (-1..3).map(move |at| (axis, at))) {
+                let (over, along) = axis.across();
+                let flat = (cells.iter())
+                    .filter(|(cell, front)| front.axis() == axis && cell[over] == layer);
                 let flat: Flat = flat.map(|(cell, _)| (cell[along], cell[1])).collect();
                 for (group, expected) in slowly(&flat) {
+                    let mut fronts = BTreeSet::new();
                     for (at, up) in group {
                         let mut cell = [layer, up, layer];
                         cell[along] = at;
                         assert_eq!(panes.at(cell).unwrap().map(|_| ()), expected, "{cell:?}");
                         shapes += usize::from(expected.is_ok());
+                        fronts.insert(cells[&cell]);
                     }
+                    assert_eq!(fronts.len(), 1);
                 }
             }
         }
     }
-    assert!(turned > 500 && shapes > 5_000, "{turned} {shapes}");
+    assert!(
+        across > 500 && round > 200 && shapes > 5_000,
+        "{across} {round} {shapes}"
+    );
 }

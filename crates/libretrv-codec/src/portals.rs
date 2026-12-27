@@ -7,7 +7,7 @@
 //! that may be below 0 zigzag.
 
 use bytes::Bytes;
-use libretrv_doors::{Axis, Carry, Mask, Opening};
+use libretrv_doors::{Carry, Front, Mask, Opening};
 
 use crate::raw::{RawField, RawMessage};
 use crate::revamp::Held;
@@ -31,8 +31,8 @@ impl Numbers {
         self.put(zigzag_encode(number.into()))
     }
 
-    /// An opening: its corner, how many rows it has and each from the lowest up. Its axis goes with
-    /// what else is one bit.
+    /// An opening: its corner, how many rows it has and each from the lowest up. Its front goes before
+    /// it.
     fn opening(&mut self, opening: &Opening) -> &mut Self {
         for at in opening.corner {
             self.signed(at);
@@ -58,14 +58,18 @@ impl Read<'_> {
         i32::try_from(zigzag_decode(self.0.read_varint().ok()?)).ok()
     }
 
-    fn opening(&mut self, axis: Axis) -> Option<Opening> {
+    fn opening(&mut self, front: Front) -> Option<Opening> {
         let corner = [self.signed()?, self.signed()?, self.signed()?];
         let mut mask = Mask([0; Mask::EDGE as usize]);
         let high = self.number()?;
         for row in mask.0.get_mut(..high)? {
             *row = self.number()?;
         }
-        Some(Opening { corner, axis, mask })
+        Some(Opening {
+            corner,
+            front,
+            mask,
+        })
     }
 
     fn all<T>(mut self, mut one: impl FnMut(&mut Self) -> Option<T>) -> Option<Vec<T>> {
@@ -85,12 +89,10 @@ fn numbers<'a>(held: &Held<'a>, num: u32) -> Option<Read<'a>> {
     Some(Read(Reader::new(held.0.field(num)?.value.as_bytes()?)))
 }
 
-fn axis_bit(axis: Axis) -> u64 {
-    u64::from(axis == Axis::X)
-}
-
-fn axis_of(bit: u64) -> Axis {
-    if bit & 1 == 1 { Axis::X } else { Axis::Z }
+/// The front that `turns` quarters are; none for 4 and more.
+fn front_of(turns: u64) -> Option<Front> {
+    let turns = u8::try_from(turns).ok().filter(|turns| *turns < 4)?;
+    Some(Front::of_turn(turns))
 }
 
 /// `N` floats as little-endian bytes, and back.
@@ -141,8 +143,8 @@ pub struct Door {
 }
 
 /// The doorways of the build on the lot whose column is at `lot`, all of them, in the place of those
-/// told before: `{0: x, 1: z, 2: the doors}`. A door is its id, its state with 8 added where one
-/// goes through it along x, its corner's x, y and z, its rows' count and each row, a bit a cell from
+/// told before: `{0: x, 1: z, 2: the doors}`. A door is its id, its state and 8 for each quarter turn
+/// of its front ([`Front`]), its corner's x, y and z, its rows' count and each row, a bit a cell from
 /// the lowest x or z, from the lowest row up, then the count of `alike` and each slot, then for the
 /// states from 2 on the slot `to`, and for 5 the quarter turns, the x, y and z of the shift and the x
 /// and z of the lot.
@@ -168,7 +170,7 @@ impl Doors {
                 State::Open { to, .. } => (5, Some(to)),
             };
             out.put(door.id.into());
-            out.put(state | axis_bit(door.opening.axis) << 3);
+            out.put(state | u64::from(door.opening.front.turns()) << 3);
             out.opening(&door.opening).put(door.alike.len() as u64);
             for slot in door.alike.iter().chain(&to) {
                 out.put((*slot).into());
@@ -199,7 +201,7 @@ impl Doors {
         let doors = numbers(&held, 2)?.all(|read| {
             let id = read.number()?;
             let what: u64 = read.number()?;
-            let opening = read.opening(axis_of(what >> 3))?;
+            let opening = read.opening(front_of(what >> 3)?)?;
             let alike = (0..read.number::<usize>()?.min(MOST)).map(|_| read.number());
             let alike = alike.collect::<Option<Vec<u8>>>()?;
             let state = match what & 7 {
@@ -245,8 +247,8 @@ pub struct OwnShape {
 }
 
 /// Where the player's slots are, and the shapes in them all: `{0: a byte a slot, 0 away, 1 the one
-/// that stands on its plot, 2 in a pocket, 1: the shapes}`. A shape is its slot, 1 where one goes
-/// through it along x, else 0, its corner, rows' count and rows as a door's, and how many there are
+/// that stands on its plot, 2 in a pocket, 1: the shapes}`. A shape is its slot, the quarter turns of
+/// its front, its corner, rows' count and rows as a door's, and how many there are
 /// of it. Empty while the player's cornerstone stands nowhere; the first one, at every entry of a
 /// world, says that linked slots are in use.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -262,7 +264,8 @@ impl Shapes {
     pub fn to_raw(&self) -> RawMessage {
         let mut out = Numbers::default();
         for shape in &self.shapes {
-            out.put(shape.slot.into()).put(axis_bit(shape.opening.axis));
+            let front = shape.opening.front.turns();
+            out.put(shape.slot.into()).put(front.into());
             out.opening(&shape.opening).put(shape.alike.into());
         }
         RawMessage {
@@ -279,10 +282,10 @@ impl Shapes {
     pub fn from_raw(message: &RawMessage) -> Option<Self> {
         let held = Held((message.type_id == Self::TYPE_ID).then_some(message)?);
         let shapes = numbers(&held, 1)?.all(|read| {
-            let (slot, axis) = (read.number()?, read.number()?);
+            let (slot, front) = (read.number()?, read.number()?);
             Some(OwnShape {
                 slot,
-                opening: read.opening(axis_of(axis))?,
+                opening: read.opening(front_of(front)?)?,
                 alike: read.number()?,
             })
         });
@@ -433,6 +436,39 @@ impl TwinHere {
     }
 }
 
+/// The player wants the shape of panes that has one in the cell `cell` of the world turned round, its
+/// front to the other side, sent by its client: `{0: x, 1: y, 2: z}`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TurnShape {
+    pub cell: [i32; 3],
+}
+
+impl TurnShape {
+    pub const TYPE_ID: u32 = 0x5256_0114;
+
+    #[must_use]
+    pub fn to_raw(&self) -> RawMessage {
+        let [x, y, z] = self.cell.map(i64::from);
+        RawMessage {
+            type_id: Self::TYPE_ID,
+            fields: vec![
+                RawField::int(0, x),
+                RawField::int(1, y),
+                RawField::int(2, z),
+            ],
+        }
+    }
+
+    /// Reads one; `None` for another message or one that doesn't read.
+    #[must_use]
+    pub fn from_raw(message: &RawMessage) -> Option<Self> {
+        let held = Held((message.type_id == Self::TYPE_ID).then_some(message)?);
+        Some(Self {
+            cell: [held.uint(0)?, held.uint(1)?, held.uint(2)?],
+        })
+    }
+}
+
 /// The player wants out of the pocket it is in, sent by its client: no fields.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LeavePocket;
@@ -454,12 +490,12 @@ mod tests {
         RawMessage::parse(message.encode().unwrap()).unwrap()
     }
 
-    fn boot(axis: Axis) -> Opening {
+    fn boot(front: u8) -> Opening {
         let mut mask = Mask::rectangle(2, 3).unwrap();
         mask.0[2] = 0b10;
         Opening {
             corner: [2572, 79, -9],
-            axis,
+            front: Front::of_turn(front),
             mask,
         }
     }
@@ -467,7 +503,7 @@ mod tests {
     fn door(state: State) -> Door {
         Door {
             id: 300,
-            opening: boot(Axis::X),
+            opening: boot(3),
             state,
             alike: vec![0, 3],
         }
@@ -488,7 +524,7 @@ mod tests {
                 door(open),
                 Door {
                     id: 7,
-                    opening: boot(Axis::Z),
+                    opening: boot(2),
                     state: State::Waits,
                     alike: vec![0],
                 },
@@ -497,14 +533,14 @@ mod tests {
         let mut expected = vec![0x03, 0x80, 0x04, 0x0A, 0x1F, 0x16, 0x26];
         // The first door.
         expected.extend([
-            0xAC, 0x02, 0x0D, 0x98, 0x28, 0x9E, 0x01, 0x11, 0x03, 0x03, 0x03, 0x02,
+            0xAC, 0x02, 0x1D, 0x98, 0x28, 0x9E, 0x01, 0x11, 0x03, 0x03, 0x03, 0x02,
         ]);
         expected.extend([
             0x02, 0x00, 0x03, 0x03, 0x01, 0xA0, 0x1F, 0x00, 0x09, 0x80, 0x21, 0x80, 0x21,
         ]);
         // The second.
         expected.extend([
-            0x07, 0x00, 0x98, 0x28, 0x9E, 0x01, 0x11, 0x03, 0x03, 0x03, 0x02, 0x01, 0x00,
+            0x07, 0x10, 0x98, 0x28, 0x9E, 0x01, 0x11, 0x03, 0x03, 0x03, 0x02, 0x01, 0x00,
         ]);
         expected.push(0x0F);
         assert_eq!(
@@ -519,7 +555,7 @@ mod tests {
                 slot: 1,
                 opening: Opening {
                     corner: [4, 50, 11],
-                    ..boot(Axis::X)
+                    ..boot(1)
                 },
                 alike: 2,
             }],
@@ -552,6 +588,13 @@ mod tests {
         expected.push(0x0F);
         assert_eq!(bytes(cross.to_raw()), expected);
         assert_eq!(bytes(TwinHere { slot: 4 }.to_raw()), [0x03, 0x04, 0x0F]);
+        let turn = TurnShape {
+            cell: [2572, 79, -9],
+        };
+        assert_eq!(
+            bytes(turn.to_raw()),
+            [0x03, 0x8C, 0x14, 0x0B, 0x4F, 0x12, 0x11, 0x0F]
+        );
         assert_eq!(bytes(LeavePocket.to_raw()), [0x0F]);
         let id = LeavePocket.to_raw().encode().unwrap()[4..8].to_vec();
         assert_eq!(id, [0x13, 0x01, 0x56, 0x52]);
@@ -583,7 +626,7 @@ mod tests {
         assert_eq!(Doors::from_raw(&again(none.to_raw())), Some(none));
         let shape = OwnShape {
             slot: 4,
-            opening: boot(Axis::Z),
+            opening: boot(2),
             alike: 3,
         };
         for shapes in [
@@ -616,6 +659,10 @@ mod tests {
         assert_eq!(Cross::from_raw(&again(cross.to_raw())), Some(cross));
         let twin = TwinHere { slot: 3 };
         assert_eq!(TwinHere::from_raw(&again(twin.to_raw())), Some(twin));
+        let turn = TurnShape {
+            cell: [-4096, 0, 8191],
+        };
+        assert_eq!(TurnShape::from_raw(&again(turn.to_raw())), Some(turn));
         // Another message, and one cut short anywhere.
         assert_eq!(Cross::from_raw(&twin.to_raw()), None);
         let whole = doors.to_raw();

@@ -873,8 +873,8 @@ pub struct CornerstoneDoor {
     pub at: [i32; 3],
     /// How many cells that is wide and high.
     pub size: [i32; 2],
-    /// The axis one goes through it along, `x` or `z`.
-    pub axis: String,
+    /// The way its front faces: `+z`, `+x`, `-z` or `-x`.
+    pub front: String,
     /// `waits`, `many`, `apart`, `coming`, `full` or `open`.
     pub state: String,
     /// The slot it leads to, when it is one of two.

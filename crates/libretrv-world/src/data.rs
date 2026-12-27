@@ -1279,6 +1279,8 @@ pub struct Links {
     pub twin_every: Duration,
     pub crossings_per_s: f64,
     pub crossings_saved: f64,
+    pub turns_per_s: f64,
+    pub turns_saved: f64,
 }
 
 /// Gardening on a cornerstone (tuning.yaml's `gardening`, [`crate::garden`]).

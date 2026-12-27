@@ -1248,7 +1248,9 @@ struct Member {
     /// The movement checks in this world (`motion`).
     moves: motion::MoveCheck,
     /// How often it may go through doorways yet (`links`).
-    crossings: links::Crossings,
+    crossings: links::Allowance,
+    /// The shapes it may still turn round ([`links`]).
+    shape_turns: links::Allowance,
 }
 
 /// The names the logs use for the connections that a [`Member`]'s lanes feed ([`Member::note`]).
@@ -2610,7 +2612,8 @@ impl WorldHost {
                 titles,
                 flags,
                 moves: motion::MoveCheck::default(),
-                crossings: links::Crossings::default(),
+                crossings: links::Allowance::default(),
+                shape_turns: links::Allowance::default(),
             },
         );
         if revamped {

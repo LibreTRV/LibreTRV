@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use libretrv_content::portals::{PANE, PANE_ITEM};
 use libretrv_content::tables::{PlaceableItem, PlaceableItems, PlacementMaterial};
-use libretrv_doors::{Axis, Place};
+use libretrv_doors::{Front, Place};
 use libretrv_store::{Aabb, Actor};
 
 use super::*;
@@ -250,7 +250,7 @@ impl Rig {
         let DoorState::Open { leads, .. } = door.state else {
             panic!("{door:?}")
         };
-        let (across, _) = door.opening.axis.across();
+        let (across, _) = door.opening.axis().across();
         let mut at = door.opening.corner.map(|v| v as f32 + 0.5);
         at[1] = door.opening.corner[1] as f32;
         at[across] += 0.1;
@@ -277,12 +277,15 @@ fn is_open(state: DoorState) -> bool {
 #[test]
 fn a_list_reads_as_it_was_written() {
     let panes = [
-        (door([0, 0, 0]), Axis::Z),
-        (side_door([15, 197, 13]), Axis::X),
-        (boot([4, 60, 9]), Axis::Z),
+        (door([0, 0, 0]), 0),
+        (side_door([15, 197, 13]), 3),
+        (boot([4, 60, 9]), 2),
     ];
-    let panes = (panes.into_iter())
-        .flat_map(|(cells, axis)| cells.into_iter().map(move |cell| (cell, axis)));
+    let panes = (panes.into_iter()).flat_map(|(cells, turn)| {
+        cells
+            .into_iter()
+            .map(move |cell| (cell, Front::of_turn(turn)))
+    });
     let some = panes.collect::<libretrv_doors::shapes::Panes>().shapes();
     assert_eq!(some.len(), 3);
     let list = written(&some);
@@ -294,11 +297,12 @@ fn a_list_reads_as_it_was_written() {
         read(&list)
     };
     use serde_json::json;
-    assert_eq!(with("/v", json!(1)), None, "of before panes were thin");
+    assert_eq!(with("/v", json!(2)), None, "of before panes had a front");
+    assert_eq!(with("/shapes/0/front", json!(4)), None);
     assert_eq!(with("/shapes/0/at/0", json!(15)), None, "out of the lot");
     assert_eq!(with("/shapes/0/at/1", json!(-1)), None);
     assert_eq!(with("/shapes/0/rows", json!(vec![3; 17])), None);
-    assert_eq!(read(&json!({"v": 2, "shapes": 7})), None);
+    assert_eq!(read(&json!({"v": 3, "shapes": 7})), None);
 }
 
 /// Each row of the plan's table: one waits, two lead, three lead nowhere, whichever slots they are
@@ -475,6 +479,87 @@ fn a_pane_faces_as_it_was_laid() {
     }
 }
 
+/// An uneven shape is known as it looks from its front, on lots of every facing: two that look the
+/// same from there are a pair, and one goes in at the front of the one and out at the back of the
+/// other. Turned round it is its mirror image, and laid as that image from the other side it leads
+/// back the way one came.
+#[test]
+fn an_uneven_shape_is_known_from_its_front() {
+    // As `boot`, but seen from behind.
+    let mirrored = |[x, y, z]: [i32; 3]| vec![[x, y, z], [x + 1, y, z], [x + 1, y + 1, z]];
+    for facing in 0..4 {
+        let mut rig = Rig::facing(facing);
+        let (one, other) = ([3, FLOOR, 5], [9, FLOOR, 8]);
+        rig.lay(0, &boot(one));
+        rig.lay(1, &boot(other));
+        rig.settle();
+        assert!(is_open(rig.states(0)[0]));
+
+        // One key turns the whole of it.
+        let held = |rig: &Rig| {
+            rig.instance()
+                .plots
+                .of(rig.alice, 0)
+                .unwrap()
+                .cornerstone
+                .as_deref()
+                .unwrap()
+                .pane_count()
+        };
+        let cell = rig.cell(0, boot(one)[1]);
+        assert!(rig.registry.turn_shape(BOB, cell).is_err(), "hers");
+        let turned = rig.registry.turn_shape(ALICE, cell).unwrap();
+        assert_eq!((turned.change, held(&rig)), (None, 3));
+        let mut told: Vec<BlockPos> = Vec::new();
+        for out in turned.events.iter().filter(|out| out.to == BOB) {
+            if let WorldEvent::BlocksChanged(changes) = &out.event {
+                told.extend(changes.iter().map(|change| change.pos));
+            }
+        }
+        told.sort_unstable();
+        let mut all: Vec<BlockPos> = boot(one).iter().map(|at| rig.cell(0, *at)).collect();
+        all.sort_unstable();
+        assert_eq!(told, all);
+        rig.wait(200);
+        assert_eq!(
+            rig.states(0),
+            [DoorState::Waits],
+            "{facing}: its mirror image"
+        );
+        let ground = rig.cell(0, [8, FLOOR - 1, 8]);
+        let before = rig.instance().block_at(ground);
+        assert!(rig.registry.turn_shape(ALICE, ground).is_err(), "no pane");
+        assert_eq!(rig.instance().block_at(ground), before);
+
+        // The image laid from the other side looks from its front as the other does.
+        rig.turn(0, &boot(one), false);
+        rig.turn_to(0, &mirrored(one), Some(2));
+        rig.wait(200);
+        let DoorState::Open { leads, .. } = rig.states(0)[0] else {
+            panic!("{facing}: {:?}", rig.states(0));
+        };
+        assert_eq!(leads.turns(), 2, "{facing}");
+        // In at either side, out at the opposite one; beside it nobody gets through.
+        let step = |rig: &Rig, slot, at: [i32; 3], by: i32| {
+            // The middles of two cells of the lot, from which the way across the pane follows.
+            let [a, b] = [at, [at[0], at[1], at[2] + by]].map(|at| rig.cell(slot, at));
+            let mid = |a: i32, b: i32| (a as f32).mul_add(0.8, b as f32 * 0.2) + 0.5;
+            Position::new(mid(a.x, b.x), a.y as f32, mid(a.z, b.z))
+        };
+        let door = rig.doors(0)[0].id;
+        for by in [1, -1] {
+            // Its front is to -z here and to +z there: behind it here is behind it there.
+            let out = step(&rig, 1, other, by);
+            let beside = step(&rig, 1, [other[0] - 3, other[1], other[2]], by);
+            assert_eq!(rig.cross(ALICE, (door, beside)), Err(CrossRefusal::Beside));
+            rig.cross(ALICE, (door, out)).unwrap();
+            let back = rig.doors(1)[0].id;
+            let home = step(&rig, 0, [one[0] + 1, one[1], one[2]], by);
+            rig.cross(ALICE, (back, home)).unwrap();
+        }
+    }
+}
+
 /// The oldest saves say of no block how it was turned, and none how its lot faced: their panes face as
 /// the world shows them, along its z, and go on so once an edit has turned the build into the
 /// lot's frame.
@@ -506,10 +591,17 @@ fn panes_of_an_older_save_face_as_they_are_shown() {
     }
 }
 
-/// Two shapes in neighbouring layers are two doorways. Each leads into its own slot, from both
-/// sides, and who came through one is not beyond the other.
+/// Two shapes in neighbouring layers are two doorways, also face to face or back to back. Each leads
+/// into its own slot, from both sides, and who came through one is not beyond the other.
 #[test]
 fn doors_one_layer_apart_are_two() {
+    for turns in [(0, 0), (2, 0), (0, 2), (2, 2)] {
+        goes_through_both(turns);
+    }
+}
+
+/// Alice goes through two doors of her home one layer apart, their fronts turned by `turns`.
+fn goes_through_both((front_turn, behind_turn): (u8, u8)) {
     let mut rig = Rig::new();
     // Both are three high; the one behind is wider, so that no other is like it.
     let front = door([4, FLOOR, 4]);
@@ -517,8 +609,8 @@ fn doors_one_layer_apart_are_two() {
         let cells = (0..3).flat_map(|along| (0..3).map(move |up| [x + along, y + up, z]));
         cells.collect::<Vec<_>>()
     };
-    rig.lay(0, &front);
-    rig.lay(0, &behind([4, FLOOR, 5]));
+    rig.turn_to(0, &front, Some(front_turn));
+    rig.turn_to(0, &behind([4, FLOOR, 5]), Some(behind_turn));
     rig.lay(1, &door([8, FLOOR, 8]));
     rig.lay(2, &behind([2, FLOOR, 9]));
     rig.settle();
@@ -586,7 +678,7 @@ fn a_build_is_read_for_its_shapes_once() {
         .unwrap()
         .unwrap();
     // And with a list of the rules before.
-    let before = serde_json::json!({"v": 1, "shapes": []});
+    let before = serde_json::json!({"v": 2, "shapes": []});
     for list in [Some(&before), None] {
         let mut cornerstones = rig.store.cornerstones();
         let saved = cornerstones.save_read(rig.alice, 1, None, &row.voxel_blob, (None, list));

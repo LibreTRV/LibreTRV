@@ -262,6 +262,8 @@ links:
   twin_every_ms: 1000         # an owner is taken into another of its slots to lay a twin no sooner than this after the last time
   crossings_per_s: 16         # crossings a player gets, and how many are saved up for a line that stalled
   crossings_saved: 48
+  turns_per_s: 4              # shapes an owner turns round with one key, and how many are saved up
+  turns_saved: 8
 
 # Gardening on a cornerstone (libretrv_world::garden).
 gardening:

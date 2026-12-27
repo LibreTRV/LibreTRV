@@ -1282,7 +1282,7 @@ async fn linked_slots_over_the_wire() {
     assert_eq!(to, 1);
 
     // Through it from the plot, a few blocks off: the lot faces 1.
-    let (across, _) = home.opening.axis.across();
+    let (across, _) = home.opening.axis().across();
     let mut foot = home.opening.corner.map(|v| v as f32 + 0.5);
     foot[1] = home.opening.corner[1] as f32;
     foot[across] += 0.1;

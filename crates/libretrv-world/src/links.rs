@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
 use libretrv_doors::shapes::{MOST_SHAPES, Outline};
-use libretrv_doors::{Axis, Mask, Opening};
+use libretrv_doors::{Front, Mask, Opening};
 use libretrv_store::{AccountId, Store, WorldId};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -27,12 +27,13 @@ use crate::data::Links as Rules;
 use crate::doors::{CrossRefusal, Door, Way};
 use crate::error::{CornerstoneRejection, WorldError};
 use crate::events::{Outgoing, SessionId, WorldEvent};
-use crate::geom::{Position, Rotation};
+use crate::geom::{BlockPos, Position, Rotation};
+use crate::instance::EditApplied;
 use crate::registry::Registry;
 
 /// The form of the lists written, and the rules they were read by: one of another is read anew from
 /// its build.
-const FORM: u32 = 2;
+const FORM: u32 = 3;
 
 /// How many pockets a call of [`Registry::tend_links`] stands and how many it takes up at most: a
 /// build of the largest takes some 5 ms.
@@ -54,8 +55,8 @@ struct List {
 struct Shape {
     /// The cell of the first bit of its rows, in the lot's frame.
     at: [i32; 3],
-    /// Whether one goes through it along the lot's x, else along its z.
-    x: bool,
+    /// The quarter turns of its front.
+    front: u8,
     /// Its rows from the lowest up, a bit a cell, up to the highest that has one.
     rows: Vec<u16>,
 }
@@ -66,7 +67,7 @@ pub(crate) fn written(shapes: &[Opening]) -> Value {
         let (_, high) = opening.mask.size();
         Shape {
             at: opening.corner,
-            x: opening.axis == Axis::X,
+            front: opening.front.turns(),
             // At most 16.
             rows: opening.mask.0[..high as usize].to_vec(),
         }
@@ -87,18 +88,18 @@ pub(crate) fn read(value: &Value) -> Option<Vec<Opening>> {
     let opening = |shape: &Shape| {
         let mut mask = Mask([0; Mask::EDGE as usize]);
         (mask.0.get_mut(..shape.rows.len())?).copy_from_slice(&shape.rows);
-        let axis = if shape.x { Axis::X } else { Axis::Z };
+        let front = Front::of_turn(shape.front);
         let (wide, high) = mask.size();
-        let (across, along) = axis.across();
+        let (across, along) = front.axis().across();
         let mut size = [1; 3];
         (size[along], size[1], size[across]) = (wide, high, 1);
         let inside = (0..3).all(|axis| {
             let most = LOT_DIMS[axis] as i32;
             shape.at[axis] >= 0 && shape.at[axis] <= most - size[axis]
         });
-        inside.then_some(Opening {
+        (inside && shape.front < 4).then_some(Opening {
             corner: shape.at,
-            axis,
+            front,
             mask,
         })
     };
@@ -578,6 +579,15 @@ impl Registry {
             .session_of(owner)
             .filter(|&session| self.knows_portals(session))?;
         Some(Outgoing::new(session, WorldEvent::Shapes(Box::new(told))))
+    }
+
+    /// The player of `session` turns the shape of panes at `pos` round (`Instance::turn_shape`).
+    pub fn turn_shape(
+        &mut self,
+        session: SessionId,
+        pos: BlockPos,
+    ) -> Result<EditApplied, WorldError> {
+        self.located_mut(session)?.turn_shape(session, pos)
     }
 
     /// Whether the client of `session`'s player knows portals ([`crate::PlayerSeed::portals`]).

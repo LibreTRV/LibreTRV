@@ -649,8 +649,9 @@ fn an_admin_has_a_puppet_go_through() {
 }
 
 /// Panes laid onto panes turn them, for nothing: of a dragged line only what was empty costs any,
-/// everybody sees the new faces, and laid the same way once more nothing happens. A stranger turns
-/// none.
+/// and everybody sees the new faces. One that comes beside others takes their front, one turned
+/// round takes them along; laid the same way once more nothing happens. A stranger turns none, and
+/// with a key an owner turns a few shapes a second and no more.
 #[test]
 fn a_pane_is_turned_where_it_lies() {
     let mut l = Linked::new();
@@ -683,11 +684,21 @@ fn a_pane_is_turned_where_it_lies() {
     assert_eq!(seen(&mut l, BOB), row(1));
     assert_eq!(seen(&mut l, ALICE), row(1));
     assert_eq!(l.held(), held - 1, "for the third cell alone");
-    // The other way about is the same way through.
     drag(&mut l, ALICE, 3);
-    assert_eq!((seen(&mut l, BOB), l.held()), (vec![], held - 1));
+    assert_eq!(seen(&mut l, BOB), row(3), "each for itself");
+    // Side by side under the two that still have their front to 2.
     drag(&mut l, ALICE, 0);
-    assert_eq!((seen(&mut l, BOB), l.held()), (row(0).to_vec(), held - 1));
+    assert_eq!(seen(&mut l, BOB), row(2));
+    let all = |turn| -> Vec<([i32; 3], u32)> {
+        let above = [0, 1].map(|along| ([x + along, FLOOR + 1, z], turn));
+        let mut all = [&row(turn)[..], &above].concat();
+        all.sort_unstable();
+        all
+    };
+    drag(&mut l, ALICE, 0);
+    assert_eq!((seen(&mut l, BOB), seen(&mut l, ALICE).len()), (all(0), 7));
+    drag(&mut l, ALICE, 0);
+    assert_eq!((seen(&mut l, BOB), l.held()), (vec![], held - 1));
 
     let bob = l.f.account("Bob");
     let panes = [ItemStack::new(PANE_ITEM, 5)];
@@ -698,4 +709,46 @@ fn a_pane_is_turned_where_it_lies() {
     assert_eq!(seen(&mut l, ALICE), []);
     let bag = l.f.host.registry.inventory(SessionId(BOB)).unwrap();
     assert_eq!(bag.count_of(PANE_ITEM), 5);
+}
+
+/// The key that turns a shape round: all of it, from any of its cells, for its owner alone and
+/// within reach, some at once and a few a second.
+#[test]
+fn a_shape_is_turned_round_with_one_key() {
+    let mut l = Linked::new();
+    l.f.moved(
+        ALICE,
+        [ORIGIN[0] as f32 + 7.0, FLOOR as f32, ORIGIN[1] as f32 + 9.5],
+    );
+    l.lay(ORIGIN, FLOOR);
+    let held = l.held();
+    let cell = [ORIGIN[0] + 7, FLOOR + 1, ORIGIN[1] + 6];
+    let turn = |l: &mut Linked, who, cell| {
+        drain_frames(l.f.maps.get_mut(&BOB).unwrap());
+        l.f.host.turn_shape(SessionId(who), cell, l.now);
+        let seen = changed(&mut l.f, BOB).into_iter();
+        let turns: Vec<u32> = seen.map(|(_, cell)| cell.data >> 27 & 3).collect();
+        turns
+    };
+    assert_eq!(turn(&mut l, ALICE, cell), [0; 4]);
+    assert_eq!(turn(&mut l, ALICE, cell), [2; 4]);
+    // Not by Bob, who gets the one cell back; nor from afar, nor where no pane is.
+    assert_eq!(turn(&mut l, BOB, cell), [2]);
+    let far = [cell[0], FLOOR + 40, cell[2]];
+    assert_eq!(turn(&mut l, ALICE, far), [0_u32; 0]);
+    let ground = [cell[0], FLOOR - 1, cell[2] + 2];
+    let solid = |l: &Linked| {
+        let hub = l.f.host.registry().instance(l.f.hub).unwrap();
+        !hub.block_at(build::block_pos(ground)).is_air()
+    };
+    assert!(solid(&l));
+    assert_eq!(turn(&mut l, ALICE, ground), [0_u32; 0]);
+    assert!(solid(&l));
+    // Eight are saved up, three of them used.
+    let at_once = (0..20).filter(|_| turn(&mut l, ALICE, cell).len() == 4);
+    assert_eq!(at_once.count(), 5);
+    l.now += Duration::from_millis(1_010);
+    let in_a_second = (0..20).filter(|_| turn(&mut l, ALICE, cell).len() == 4);
+    assert_eq!(in_a_second.count(), 4);
+    assert_eq!(l.held(), held);
 }

@@ -2307,17 +2307,17 @@ impl Instance {
         let target = permit.target();
         if current == block {
             // Of all the blocks laid onto their like a pane alone does something: it turns the one
-            // that lies, where that faces across.
+            // that lies, where that faces another way.
             let turned = cause == EditCause::Place
                 && matches!(target, EditTarget::Cornerstone(_))
-                && self.faces_across(block, word, before)
+                && self.faces_otherwise(block, word, before)
                 && self.write_word(&permit, word);
-            let events = if turned {
+            let mut events = Vec::new();
+            if turned {
                 debug!(world = %self.world.id, session = %session, %pos, "a pane turned");
-                self.tell_changes(vec![BlockChange { pos, block }], Some(session))
-            } else {
-                Vec::new()
-            };
+                events = self.tell_changes(vec![BlockChange { pos, block }], Some(session));
+                events.extend(self.tell_turned_along(target, pos, block));
+            }
             return Ok(EditApplied {
                 change: None,
                 target,
@@ -2336,7 +2336,7 @@ impl Instance {
         }
         // A garden plant's upkeep entity goes with its cell (crate::garden).
         let upkeep = lot.and_then(|lot| lot.upkeep_view(pos, &self.content.blocks));
-        if !self.write_block(&permit, block) {
+        if !self.write_worded(&permit, block, word) {
             // Unreachable: the permit was issued against the current state.
             warn!(world = %self.world.id, %pos, "authorised edit was not recorded");
             return Ok(EditApplied {
@@ -2345,12 +2345,12 @@ impl Instance {
                 events: Vec::new(),
             });
         }
-        if word.is_some() {
-            self.write_word(&permit, word);
-        }
         let change = BlockChange { pos, block };
         debug!(world = %self.world.id, session = %session, %pos, %block, ?target, "block edited");
         let mut events = self.tell_changes(vec![change], Some(session));
+        if let Some(pane) = self.content.blocks.pane().map(Block::Palette) {
+            events.extend(self.tell_turned_along(target, pos, pane));
+        }
         if let Some(upkeep) = upkeep {
             events.extend(self.upkeep_gone(&upkeep));
         }
@@ -2367,19 +2367,54 @@ impl Instance {
         })
     }
 
-    /// Whether `block`, laid with the data word `word`, is a portal pane that faces across the way the
-    /// cell `lies` does.
-    fn faces_across(&self, block: Block, word: Option<u32>, lies: Option<Cell>) -> bool {
+    /// Tells everybody of the cells of the lot `target` at `pos` whose panes, `pane`, took another
+    /// front with the edit there ([`PlacedCornerstone::turned_along`]).
+    fn tell_turned_along(
+        &mut self,
+        target: EditTarget,
+        pos: BlockPos,
+        pane: Block,
+    ) -> Vec<Outgoing> {
+        let EditTarget::Cornerstone(owner) = target else {
+            return Vec::new();
+        };
+        let lot = self.plots.own_at_mut(owner, pos);
+        let along = lot.map_or_else(Vec::new, PlacedCornerstone::turned_along);
+        let changes = along
+            .into_iter()
+            .map(|pos| BlockChange { pos, block: pane });
+        self.tell_changes(changes.collect(), None)
+    }
+
+    /// `session`'s player turns the shape of panes that has one at `pos` round, its front to the
+    /// other side: an edit like any of its owner's. Refused where no pane lies.
+    pub(crate) fn turn_shape(
+        &mut self,
+        session: SessionId,
+        pos: BlockPos,
+    ) -> Result<EditApplied, WorldError> {
+        let pane = self.block_at(pos);
+        let lies = self.cell_at(pos, self.is_open());
+        let Some(lies) = lies.filter(|_| self.content.blocks.is_pane(pane)) else {
+            return Err(self.object_rejection(pos, RejectReason::PaneElsewhere));
+        };
+        let word = libretrv_content::portals::turned_round(lies).data;
+        self.edit_worded(session, pos, pane, Some(word), EditCause::Place)
+    }
+
+    /// Whether `block`, laid with the data word `word`, is a portal pane that faces another way than
+    /// the cell `lies` does.
+    fn faces_otherwise(&self, block: Block, word: Option<u32>, lies: Option<Cell>) -> bool {
         let laid = block_cell(&self.content.blocks, block);
         let laid = laid.map(|own| Cell {
             data: word.unwrap_or(own.data),
             ..own
         });
-        let way = |cell: Cell| libretrv_content::portals::turn(cell) & 1;
+        let turn = libretrv_content::portals::turn;
         self.content.blocks.is_pane(block)
             && lies
                 .zip(laid)
-                .is_some_and(|(lies, laid)| way(lies) != way(laid))
+                .is_some_and(|(lies, laid)| turn(lies) != turn(laid))
     }
 
     /// Whether `block` is a portal pane and one lies at `pos`: laying it there costs nothing, and
@@ -2420,10 +2455,22 @@ impl Instance {
     /// Writes `block` at the cell of `permit` as its target holds it: the world's edit or its lot's
     /// cornerstone's. Whether it was recorded.
     pub(crate) fn write_block(&mut self, permit: &BlockPermit, block: Block) -> bool {
+        self.write_worded(permit, block, None)
+    }
+
+    /// [`Instance::write_block`], its cell with the data word `word`, its material's own where that
+    /// is `None`.
+    fn write_worded(&mut self, permit: &BlockPermit, block: Block, word: Option<u32>) -> bool {
         match permit.target() {
-            EditTarget::World => self.edits.apply(permit, block),
+            EditTarget::World => {
+                let written = self.edits.apply(permit, block);
+                if word.is_some() {
+                    self.edits.set_word(permit.pos(), word);
+                }
+                written
+            }
             EditTarget::Cornerstone(owner) => (self.plots.own_at_mut(owner, permit.pos()))
-                .is_some_and(|cornerstone| cornerstone.set(permit, block, &self.content.blocks)),
+                .is_some_and(|lot| lot.set(permit, (block, word), &self.content.blocks)),
         }
     }
 

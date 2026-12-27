@@ -721,10 +721,10 @@ pub(crate) fn cornerstone_pockets(
             .map_or_else(String::new, |to| format!(" to slot {to}"));
         writeln!(
             out,
-            "door {}: slot {}, {wide} x {high} along {} at {x} {y} {z}, {}{to}",
+            "door {}: slot {}, {wide} x {high} at {x} {y} {z}, front to {}, {}{to}",
             door.id,
             door.slot,
-            if door.axis == "x" { "z" } else { "x" },
+            clean(&door.front),
             clean(&door.state),
         )?;
     }

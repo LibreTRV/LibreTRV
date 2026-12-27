@@ -13,27 +13,29 @@ use libretrv_world::{Position, Rotation, SessionId, WorldEvent};
 use tracing::debug;
 
 use super::WorldHost;
+use crate::world::build;
 
 /// Why a player's crossing of a doorway was refused (`crate::telemetry`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StepRefusal {
     /// The world has no such doorway open, or the player isn't beyond it.
     Door(CrossRefusal),
-    /// The doorway is farther than its player can have come since its last move.
+    /// The doorway is farther than its player can have come since its last move, or the shape to be
+    /// turned round is out of its reach.
     Afar,
-    /// It goes to and fro more often than anybody can.
+    /// It goes to and fro, or turns shapes round, more often than anybody can.
     TooOften,
 }
 
-/// The crossings a player has left: so many a second, saved up for a while, as a line that stalled
-/// brings them all at once.
+/// The crossings or turns of shapes a player has left: so many a second, saved up for a while, as a
+/// line that stalled brings them all at once.
 #[derive(Debug, Clone, Copy, Default)]
-pub(super) struct Crossings {
+pub(super) struct Allowance {
     /// How many there were left at the last one, and when that was; `None` before the first.
     last: Option<(f64, Instant)>,
 }
 
-impl Crossings {
+impl Allowance {
     /// Takes one at `now`, of `rate` a second and `most` saved up; whether there was one.
     fn take(&mut self, (rate, most): (f64, f64), now: Instant) -> bool {
         let left = self.last.map_or(most, |(left, at)| {
@@ -135,6 +137,35 @@ impl WorldHost {
         }
     }
 
+    /// `session`'s player wants the shape of its panes that has one at `cell` turned round
+    /// (`Registry::turn_shape`), within reach of a block it could lay there. Where it may not, or
+    /// asks too often, it gets the cell as it is.
+    pub(crate) fn turn_shape(&mut self, session: SessionId, cell: [i32; 3], arrived: Instant) {
+        let Some(world) = self.registry.world_of(session) else {
+            return;
+        };
+        let links = &self.registry.content().data.tuning().links;
+        let rate = (links.turns_per_s, links.turns_saved);
+        let feet = self.registry.place_of(session).map(Position::to_array);
+        let near = feet.is_some_and(|feet| build::within_reach(feet, cell));
+        let member = self.members.get_mut(&session);
+        let turned = if !near {
+            Err(StepRefusal::Afar)
+        } else if member.is_some_and(|member| member.shape_turns.take(rate, arrived)) {
+            Ok(self.registry.turn_shape(session, build::block_pos(cell)))
+        } else {
+            Err(StepRefusal::TooOften)
+        };
+        match turned {
+            Ok(turned) => self.edited(world, session, cell, turned),
+            Err(refusal) => {
+                debug!(%session, ?refusal, "a shape is not turned round");
+                self.count_refused(&refusal);
+                self.show_cells(&[session], world, &[cell]);
+            }
+        }
+    }
+
     /// `session`'s player leaves the pocket it is in, by the key or by its plot: to where it went
     /// in. Whether it was in one.
     pub(crate) fn go_outside(&mut self, session: SessionId) -> bool {
@@ -162,13 +193,12 @@ impl WorldHost {
                 DoorState::Full { to } => ("full", Some(to)),
                 DoorState::Open { to, .. } => ("open", Some(to)),
             };
-            let along_x = door.opening.axis == libretrv_doors::Axis::X;
             CornerstoneDoor {
                 id: door.id,
                 slot,
                 at: door.opening.corner,
                 size: [wide, high],
-                axis: if along_x { "x" } else { "z" }.to_owned(),
+                front: ["+z", "+x", "-z", "-x"][usize::from(door.opening.front.turns())].to_owned(),
                 state: state.to_owned(),
                 to,
             }
@@ -266,7 +296,7 @@ mod tests {
         let start = Instant::now();
         let at = |ms| start + Duration::from_millis(ms);
         let rate = (16.0, 48.0);
-        let mut left = Crossings::default();
+        let mut left = Allowance::default();
         let lump = (0..60).filter(|_| left.take(rate, start)).count();
         assert_eq!(lump, 48);
         assert!(!left.take(rate, at(50)) && left.take(rate, at(70)));
