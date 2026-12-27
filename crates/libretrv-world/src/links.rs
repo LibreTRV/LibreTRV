@@ -615,7 +615,7 @@ impl Registry {
     /// Takes the player of `session` into its own build of `slot`, to lay there the twin of a shape
     /// it has before it: to the place in that build it is at in the one where it stands, or the
     /// nearest free one. The slot is stood in a pocket if it stands nowhere, with the starter build
-    /// if it was never used ([`Registry::start_slot`]). Where it is now, as
+    /// if it was never used (`Registry::start_slot`). Where it is now, as
     /// [`Registry::enter_pocket`].
     ///
     /// It has to be in one of its own builds or within `near` of its home, and may ask once a
