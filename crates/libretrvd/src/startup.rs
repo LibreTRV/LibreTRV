@@ -2422,6 +2422,50 @@ pub fn check_config(path: &Path, out: &mut dyn Write) -> bool {
 mod tests {
     use super::*;
 
+    /// The build everybody starts with has no portal panes, whatever its file holds and whether
+    /// linked slots are in use: they are other glass in it.
+    #[test]
+    fn nobody_starts_with_panes() {
+        use libretrv_content::portals::{PANE, PANE_ITEM};
+        use libretrv_content::tables::{PlaceableItem, PlaceableItems};
+        use libretrv_world::cornerstone_file::LotCell;
+
+        let mut content = Arc::unwrap_or_clone(crate::world::tables::placeholder());
+        let pane = PlaceableItem {
+            path: PANE_ITEM.into(),
+            material: PANE,
+            places: None,
+            record: Vec::new(),
+        };
+        let items = PlaceableItems { items: vec![pane] };
+        content.blocks = content.blocks.clone().with_items(&items).unwrap();
+        content.linked_slots = true;
+        let file = CornerstoneFile {
+            cells: vec![LotCell {
+                cell: [4, 50, 4],
+                kind: 18,
+                data: 0x037F_4DFF,
+            }],
+            ..CornerstoneFile::default()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hut.jsonl");
+        file.write(&mut std::fs::File::create(&path).unwrap())
+            .unwrap();
+        let build = starter_cornerstone(&path, &content).unwrap();
+        let blocks: Vec<bool> = (build.voxels.values())
+            .map(|block| content.blocks.is_pane(*block))
+            .collect();
+        assert_eq!(blocks, [false]);
+        // An admin's import of the same file keeps it.
+        let kept = file.build(&content, true).unwrap();
+        assert!(
+            content
+                .blocks
+                .is_pane(kept.voxels.into_values().next().unwrap())
+        );
+    }
+
     /// The archive's hub kits (`TRV_DUNGEON_ARCHIVE`): the kit each date picks, and the winter
     /// kit stamped whole around the spawn.
     #[test]
