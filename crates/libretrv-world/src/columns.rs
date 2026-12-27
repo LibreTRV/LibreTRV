@@ -5,7 +5,7 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
-use std::hash::BuildHasherDefault;
+use std::hash::{BuildHasherDefault, DefaultHasher, Hash, Hasher};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
@@ -2502,10 +2502,11 @@ pub(crate) fn fnv(hash: &mut u64, bytes: &[u8]) {
 /// The FNV-1a offset basis.
 pub(crate) const FNV_START: u64 = 0xCBF2_9CE4_8422_2325;
 
-/// The memo of encoded columns: one per origin, variant and whether edits are baked. Each is
-/// kept while the baked cells stay the same. The least recently used is dropped past its
-/// budget, tuning.yaml's `caches.column_memo_mib`. By default that is some thousands of
-/// columns of 2 to 20 KB, every column of the hub capture in both variants (seen sizes).
+/// The memo of encoded columns: one per origin, variant, whether edits are baked and whether it has
+/// block entities of its own. Each is kept while the baked cells and the entities stay the same.
+/// The least recently used is dropped past its budget, tuning.yaml's `caches.column_memo_mib`. By
+/// default that is some thousands of columns of 2 to 20 KB, every column of the hub capture in both
+/// variants (seen sizes).
 struct Memo {
     entries: HashMap<MemoKey, MemoEntry>,
     bytes: usize,
@@ -2534,7 +2535,7 @@ impl Default for Memo {
 pub struct MemoCounts {
     /// Columns encoded from the memo.
     pub kept: u64,
-    /// Columns made and encoded anew: not kept, or with block entities.
+    /// Columns made and encoded anew: not kept, or with restores to come.
     pub made: u64,
     /// The time those took, generation included.
     pub made_time: Duration,
@@ -2550,6 +2551,41 @@ struct MemoKey {
     /// Always false for generated ground, which is the same in both variants.
     open: bool,
     edited: bool,
+    /// Whether block entities go with it ([`CellBody`]), past the ground's own.
+    bodied: bool,
+}
+
+/// What an encoded column hangs on past its ground, for a memo to tell two states of it apart: the
+/// cells baked into it, those beside it that shed their light on it, and its block entities. Only
+/// their hash: the cells of a full hub's builds, each kept with every column it lights, would fill
+/// the memo's budget many times over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Holds(u64);
+
+impl Holds {
+    /// Of the ground alone.
+    const NOTHING: Self = Self(0);
+
+    fn of(baked: &[(u32, Cell)], beside: &Beside, bodies: &[CellBody]) -> Self {
+        if baked.is_empty() && beside.is_empty() && bodies.is_empty() {
+            return Self::NOTHING;
+        }
+        let mut hash = DefaultHasher::new();
+        let cells = |hash: &mut DefaultHasher, cells: &[(u32, Cell)]| {
+            hash.write_usize(cells.len());
+            for &(index, cell) in cells {
+                hash.write_u64(u64::from(index) << 32 | u64::from(cell.data));
+                hash.write_u32(u32::from(cell.kind) << 16 | u32::from(cell.light));
+            }
+        };
+        cells(&mut hash, baked);
+        for (at, beside) in beside {
+            hash.write_usize(*at);
+            cells(&mut hash, beside);
+        }
+        bodies.hash(&mut hash);
+        Self(hash.finish())
+    }
 }
 
 /// The origin in the key of the hidden corner's empty column, the same blob wherever nothing stands
@@ -2557,8 +2593,7 @@ struct MemoKey {
 const VOID_KEY: [i32; 2] = [i32::MIN; 2];
 
 struct MemoEntry {
-    baked: Vec<(u32, Cell)>,
-    beside: Vec<(usize, Vec<(u32, Cell)>)>,
+    holds: Holds,
     blob: Arc<[u8]>,
     used: u64,
     /// Kept for good, outside the budget: a column of the set without edits.
@@ -2566,44 +2601,28 @@ struct MemoEntry {
 }
 
 impl MemoEntry {
-    /// What it counts against the memo's budget: its blob and its baked cells; nothing when fixed.
+    /// What it counts against the memo's budget: its blob; nothing when fixed.
     fn bytes(&self) -> usize {
-        if self.fixed {
-            return 0;
-        }
-        let edits = self.beside.iter().map(|(_, cells)| cells.len());
-        let cells = self.baked.len() + edits.sum::<usize>();
-        self.blob.len() + cells * std::mem::size_of::<(u32, Cell)>()
+        if self.fixed { 0 } else { self.blob.len() }
     }
 }
 
 impl Memo {
-    fn get(
-        &mut self,
-        key: &MemoKey,
-        (baked, beside): (&[(u32, Cell)], &Beside),
-    ) -> Option<Arc<[u8]>> {
+    fn get(&mut self, key: &MemoKey, holds: Holds) -> Option<Arc<[u8]>> {
         self.clock += 1;
         let clock = self.clock;
         let entry = self.entries.get_mut(key)?;
-        if entry.baked != baked || entry.beside != beside {
+        if entry.holds != holds {
             return None;
         }
         entry.used = clock;
         Some(Arc::clone(&entry.blob))
     }
 
-    fn put(
-        &mut self,
-        key: MemoKey,
-        (baked, beside): (&[(u32, Cell)], &Beside),
-        blob: &Arc<[u8]>,
-        fixed: bool,
-    ) {
+    fn put(&mut self, key: MemoKey, holds: Holds, blob: &Arc<[u8]>, fixed: bool) {
         self.clock += 1;
         let entry = MemoEntry {
-            baked: baked.to_vec(),
-            beside: beside.to_vec(),
+            holds,
             blob: Arc::clone(blob),
             used: self.clock,
             fixed,
@@ -3107,6 +3126,7 @@ impl ColumnTerrain {
         };
         let spot = self.inner.spot(set, origin);
         let edited = !baked.is_empty() || !beside.is_empty();
+        let bodied = !bodies.is_empty();
         let key = match spot {
             Spot::Column(_) => {
                 let shared = !set.columns.contains_key(&origin) && !edited;
@@ -3114,6 +3134,7 @@ impl ColumnTerrain {
                     origin: (!shared).then_some(origin),
                     open,
                     edited,
+                    bodied,
                 }
             }
             Spot::Generated(_)
@@ -3124,21 +3145,24 @@ impl ColumnTerrain {
                 origin: Some(origin),
                 open: false,
                 edited,
+                bodied,
             },
             Spot::Void(_) => MemoKey {
                 origin: Some(if edited { origin } else { VOID_KEY }),
                 open: false,
                 edited,
+                bodied,
             },
         };
         // The set's own columns without edits never change: compressed at zlib's best level once
         // (trvd encodes them all at startup) and kept for good.
-        let fixed = matches!(spot, Spot::Column(_)) && !edited && bodies.is_empty();
-        // A column with block entities or restores to come is made anew each time.
-        let fresh = bodies.is_empty() && scheduled.is_empty();
+        let fixed = matches!(spot, Spot::Column(_)) && !edited && !bodied;
+        // A column with restores to come is made anew each time.
+        let keeps = scheduled.is_empty();
+        let holds = Holds::of(baked, beside, bodies);
         let kept = {
             let mut memo = self.memo();
-            let kept = memo.get(&key, (baked, beside)).filter(|_| fresh);
+            let kept = memo.get(&key, holds).filter(|_| keeps);
             memo.counts.kept += u64::from(kept.is_some());
             kept
         };
@@ -3167,11 +3191,12 @@ impl ColumnTerrain {
                 // come from there, not from the ground made again.
                 let plain = MemoKey {
                     edited: false,
+                    bodied: false,
                     ..key
                 };
-                let edited = key.edited || !fresh;
+                let edited = edited || bodied || !keeps;
                 let sent = (edited && !matches!(spot, Spot::Column(_)))
-                    .then(|| self.memo().get(&plain, (&[], &[])));
+                    .then(|| self.memo().get(&plain, Holds::NOTHING));
                 let ready = self.shades().made.take(&origin);
                 let blob: Arc<[u8]> = match (sent.flatten(), spot) {
                     (Some(sent), _) => made(ColumnData::of_blob(origin, &sent)?)?,
@@ -3192,8 +3217,8 @@ impl ColumnTerrain {
                 let mut memo = self.memo();
                 memo.counts.made += 1;
                 memo.counts.made_time += began.elapsed();
-                if fresh {
-                    memo.put(key, (baked, beside), &blob, fixed);
+                if keeps {
+                    memo.put(key, holds, &blob, fixed);
                 }
                 blob
             }
@@ -3268,6 +3293,7 @@ impl ColumnTerrain {
             origin: Some(origin),
             open: false,
             edited: false,
+            bodied: false,
         };
         self.memo().entries.contains_key(&key)
     }
@@ -4865,6 +4891,37 @@ mod tests {
             let column = decode_blob(&kept.0);
             assert_eq!(column.cell(6, 240, 6).map(|cell| cell.kind), Some(2));
         }
+    }
+
+    /// A column with block entities is made once for all who are sent it, and anew when one of them
+    /// changes.
+    #[test]
+    fn a_column_with_bodies_is_made_once() {
+        let origin = [64, -96];
+        let (terrain, _) = adventure_terrain();
+        let at = column_index(6, 200, 6).unwrap();
+        let baked = [(
+            at,
+            Cell {
+                kind: 3,
+                ..AIR_CELL
+            },
+        )];
+        let sent = |body: &[u8]| {
+            let bodies = [(at, Arc::from(body))];
+            let more = (&bodies[..], &[][..]);
+            let column = terrain.encode_column_with(origin, false, &baked, more, &[]);
+            (column.unwrap().column, terrain.memo_counts().made)
+        };
+        let first = sent(&[30]);
+        assert_eq!(sent(&[30]), first);
+        let grown = sent(&[31, 1]);
+        assert_ne!(grown.0, first.0);
+        assert_eq!(grown.1, first.1 + 1);
+        // Without any, not those with them.
+        let bare = terrain.encode_column(origin, false, &baked).unwrap().column;
+        assert_ne!(bare, grown.0);
+        assert_eq!(sent(&[31, 1]).0, grown.0);
     }
 
     #[test]

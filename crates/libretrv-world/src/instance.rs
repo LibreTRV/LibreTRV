@@ -695,6 +695,10 @@ pub struct Instance {
     /// The cell a player's object holds under it, its item's material (crate::objects): what the
     /// client is shown there and its block tool targets ([`Instance::cell_at`]).
     anchors: HashMap<BlockPos, Cell>,
+    /// The placed objects and those cells again, by map column: a player is sent a few columns at a
+    /// time, of a world whose builds hold thousands.
+    objects_in: ByColumn<ObjectId>,
+    anchors_in: ByColumn<BlockPos>,
     /// Unordered pairs (smaller session first) of players within the interest radius.
     in_range: BTreeSet<(SessionId, SessionId)>,
     /// What the hit and effects cascade reads and writes, its players and mobs among it ([`Sim`]).
@@ -828,6 +832,43 @@ fn hub_ground_of(generator: &dyn TerrainGenerator) -> Option<&Arc<crate::Generat
         .and_then(|set| set.generator())
 }
 
+/// What lies where in a world, by the map column it is in.
+#[derive(Debug)]
+struct ByColumn<T>(HashMap<[i32; 2], BTreeSet<T>>);
+
+impl<T> Default for ByColumn<T> {
+    fn default() -> Self {
+        Self(HashMap::new())
+    }
+}
+
+impl<T: Copy + Ord> ByColumn<T> {
+    fn add(&mut self, pos: BlockPos, what: T) {
+        let column = column_origin(pos.x, pos.z);
+        self.0.entry(column).or_default().insert(what);
+    }
+
+    fn take(&mut self, pos: BlockPos, what: T) {
+        let column = column_origin(pos.x, pos.z);
+        if let Some(there) = self.0.get_mut(&column) {
+            there.remove(&what);
+            if there.is_empty() {
+                self.0.remove(&column);
+            }
+        }
+    }
+
+    /// What lies in the column at `origin`, rising.
+    fn of(&self, origin: [i32; 2]) -> impl Iterator<Item = T> + '_ {
+        self.0.get(&origin).into_iter().flatten().copied()
+    }
+
+    /// The columns something lies in, in no order.
+    fn columns(&self) -> impl Iterator<Item = [i32; 2]> + '_ {
+        self.0.keys().copied()
+    }
+}
+
 /// The cell `object` holds under it (crate::objects): a player's object (its own or a
 /// cornerstone's fixture) of an item with a material. The server's have one only where the client
 /// draws the object from it.
@@ -932,6 +973,7 @@ impl Instance {
         let mut objects = BTreeMap::new();
         let mut object_cells = HashMap::new();
         let mut anchors = HashMap::new();
+        let (mut objects_in, mut anchors_in) = (ByColumn::default(), ByColumn::default());
         for object in store.objects().list(world.id)? {
             let view = ObjectView::from(object);
             if hidden([view.cell.x, view.cell.z]) {
@@ -942,7 +984,9 @@ impl Instance {
             // An object stored before its cell was kept gets it now.
             if let Some(cell) = anchor_of(&content, &view) {
                 anchors.insert(view.cell, cell);
+                anchors_in.add(view.cell, view.cell);
             }
+            objects_in.add(view.cell, view.id);
             objects.insert(view.id, view);
         }
         let world = Self::settle_profile(store, world, &*generator, stats.edits, objects.len())?;
@@ -994,6 +1038,8 @@ impl Instance {
             doors: crate::doors::Doors::default(),
             town_portals: crate::town_portal::TownPortals::default(),
             anchors,
+            objects_in,
+            anchors_in,
             in_range: BTreeSet::new(),
             sim,
             views,
@@ -1479,7 +1525,7 @@ impl Instance {
             .filter_map(|&(index, _)| Some((index, self.body_at(pos_in_column(origin, index))?)))
             .collect();
         // The decorations', over the ground's own records (crate::objects).
-        for &pos in self.anchors.keys() {
+        for pos in self.anchors_in.of(origin) {
             if let Some(index) = index_in_column(origin, pos)
                 && let Some(record) = self.record_at(pos)
             {
@@ -1566,7 +1612,7 @@ impl Instance {
         }
         // The cells placed objects hold, over any of them (crate::objects).
         let shown = self.blocks();
-        for &pos in self.anchors.keys() {
+        for pos in self.anchors_in.of(origin) {
             let Some(index) = index_in_column(origin, pos) else {
                 continue;
             };
@@ -2857,6 +2903,7 @@ impl Instance {
         let anchor = anchor_of(&self.content, &object);
         if let Some(cell) = anchor {
             self.anchors.insert(object.cell, cell);
+            self.anchors_in.add(object.cell, object.cell);
         }
         let drawn = self.content.objects.record(&object.path).is_some();
         let shown: Vec<SessionId> = self
@@ -2867,6 +2914,7 @@ impl Instance {
             object.entity = Some(self.sim.ids.next());
         }
         self.objects.insert(object.id, object.clone());
+        self.objects_in.add(object.cell, object.id);
         self.walkers.placed(object.id);
         let mut events = Vec::new();
         if anchor.is_some() {
@@ -2932,8 +2980,14 @@ impl Instance {
     /// ([`crate::invasions`]).
     pub(crate) fn set_anchor(&mut self, pos: BlockPos, cell: Option<Cell>) -> Vec<Outgoing> {
         let before = match cell {
-            Some(cell) => self.anchors.insert(pos, cell),
-            None => self.anchors.remove(&pos),
+            Some(cell) => {
+                self.anchors_in.add(pos, pos);
+                self.anchors.insert(pos, cell)
+            }
+            None => {
+                self.anchors_in.take(pos, pos);
+                self.anchors.remove(&pos)
+            }
         };
         if before == cell {
             return Vec::new();
@@ -2966,26 +3020,29 @@ impl Instance {
         Some(*object.entity.get_or_insert_with(|| ids.next()))
     }
 
-    /// [`WorldEvent::ObjectPlaced`] for the player of `session` of each placed object `pick`
-    /// takes, in id order, each with the entity id it is shown with: drawn now when it was never
-    /// shown before ([`ObjectView::entity`]).
-    fn show_objects_where(
-        &mut self,
-        session: SessionId,
-        pick: impl Fn(&ObjectView) -> bool,
-    ) -> Vec<Outgoing> {
-        let (ids, walkers) = (&self.sim.ids, &self.walkers);
-        let catalog = &self.content.objects;
-        self.objects
-            .values_mut()
-            .filter(|object| pick(object) && catalog.record(&object.path).is_none())
-            .flat_map(|object| {
-                object.entity.get_or_insert_with(|| ids.next());
-                // A walking creature away from home is sent its position (crate::npcs).
-                let placed = Outgoing::new(session, WorldEvent::ObjectPlaced(object.clone()));
-                std::iter::once(placed).chain(walkers.shown(session, object))
-            })
-            .collect()
+    /// [`WorldEvent::ObjectPlaced`] for the player of `session` of each placed object in the map
+    /// columns `origins`, in id order, each with the entity id it is shown with: drawn now when it
+    /// was never shown before. One the client draws from its cell's record is not shown.
+    fn show_objects_in(&mut self, session: SessionId, origins: &[[i32; 2]]) -> Vec<Outgoing> {
+        let ids = origins
+            .iter()
+            .flat_map(|&origin| self.objects_in.of(origin));
+        let ids: BTreeSet<ObjectId> = ids.collect();
+        let mut events = Vec::new();
+        for id in ids {
+            let Some(object) = self.objects.get_mut(&id) else {
+                continue;
+            };
+            if self.content.objects.record(&object.path).is_some() {
+                continue;
+            }
+            object.entity.get_or_insert_with(|| self.sim.ids.next());
+            // A walking creature away from home is sent its position (crate::npcs).
+            let placed = Outgoing::new(session, WorldEvent::ObjectPlaced(object.clone()));
+            events.push(placed);
+            events.extend(self.walkers.shown(session, object));
+        }
+        events
     }
 
     /// Places `spec`, checked, from `item` as a fixture of `owner`'s cornerstone on its cell's lot
@@ -3022,6 +3079,8 @@ impl Instance {
         }
         self.object_cells.remove(&object.cell);
         let held = self.anchors.remove(&object.cell).is_some();
+        self.anchors_in.take(object.cell, object.cell);
+        self.objects_in.take(object.cell, id);
         let entity = object.entity;
         debug!(world = %self.world.id, object = %id, "object removed");
         let gone = WorldEvent::ObjectRemoved {
@@ -3168,12 +3227,6 @@ impl Instance {
     /// join ([`crate::Registry::show_objects`]): those in the columns it holds, the garden plants'
     /// upkeep entities among them.
     pub(crate) fn show_objects(&mut self, session: SessionId) -> Vec<Outgoing> {
-        let held: HashSet<ObjectId> = self
-            .objects
-            .values()
-            .filter(|object| self.has_column(session, object.cell))
-            .map(|object| object.id)
-            .collect();
         let holds = |[x, z]: [i32; 2]| self.has_column(session, BlockPos::new(x, 0, z));
         let mut events = self.show_plots_where(session, holds);
         events.extend(self.show_links(session));
@@ -3184,7 +3237,9 @@ impl Instance {
             Vec::new()
         };
         events.extend(self.show_harvest_in(session, &columns));
-        events.extend(self.show_objects_where(session, |object| held.contains(&object.id)));
+        let holds = |[x, z]: &[i32; 2]| self.has_column(session, BlockPos::new(*x, 0, *z));
+        let held: Vec<[i32; 2]> = self.objects_in.columns().filter(holds).collect();
+        events.extend(self.show_objects_in(session, &held));
         // The entry's creatures away from home, whose spawns the entry gave (crate::npcs).
         events.extend(self.walkers.shown_entry(session));
         events
@@ -3363,11 +3418,8 @@ impl Instance {
         let columns: Vec<[i32; 2]> = due.iter().copied().collect();
         events.extend(self.show_doors(session, &columns));
         events.extend(self.show_upkeep_where(session, |origin| due.contains(&origin)));
-        let due_origins: Vec<[i32; 2]> = due.iter().copied().collect();
-        events.extend(self.show_harvest_in(session, &due_origins));
-        events.extend(self.show_objects_where(session, |object| {
-            due.contains(&column_origin(object.cell.x, object.cell.z))
-        }));
+        events.extend(self.show_harvest_in(session, &columns));
+        events.extend(self.show_objects_in(session, &columns));
         let props = self.props_by_run().into_iter();
         let portals = props.filter(|(_, prop)| prop.prop.goes_with_column());
         let in_due = |id: &EntityId| {
