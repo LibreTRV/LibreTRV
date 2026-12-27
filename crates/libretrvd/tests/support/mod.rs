@@ -1544,9 +1544,25 @@ pub async fn enter_naming(
     nonce: i64,
     name: Option<&str>,
 ) -> Player {
-    let session = as_login_naming(harness, glyph, email, name)
+    enter_knowing(harness, glyph, email, nonce, (name, &[])).await
+}
+
+/// [`enter_naming`], its client saying after the login that it knows `known`
+/// (`libretrv_codec::revamp::known`).
+pub async fn enter_knowing(
+    harness: &Harness,
+    glyph: u64,
+    email: &str,
+    nonce: i64,
+    (name, known): (Option<&str>, &[&str]),
+) -> Player {
+    let mut session = as_login_naming(harness, glyph, email, name)
         .await
         .unwrap_or_else(|_| panic!("login refused"));
+    if !known.is_empty() {
+        let known = libretrv_codec::revamp::known(known.iter().copied());
+        session.conn.send(&known).await;
+    }
     let addr = SocketAddr::from(([127, 0, 0, 1], session.assignment.port));
     let world = world_login_flow(addr, glyph, email, session.resp1, nonce)
         .await

@@ -19,6 +19,7 @@ libretrv-codec.workspace = true
 libretrv-frame.workspace = true
 libretrv-schema.workspace = true
 libretrv-content.workspace = true
+libretrv-doors.workspace = true
 libretrv-entity.workspace = true
 libretrv-store.workspace = true
 libretrv-admin.workspace = true

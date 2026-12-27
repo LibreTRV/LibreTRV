@@ -224,7 +224,9 @@ fn an_admin_takes_a_player_to_build_in_its_slot() {
     let (mut f, alice, [mut to_alice, _, mut to_carol], _) = pocketed();
     let stood = place(&f, 1);
     let act = |f: &mut Fixture, action, slot| {
-        let done = f.host.pocket(&mut f.store, (alice, alice), action, slot);
+        let done = f
+            .host
+            .pocket(&mut f.store, (alice, alice), action, (slot, None));
         let done = done.unwrap();
         (done.home, done.pockets)
     };

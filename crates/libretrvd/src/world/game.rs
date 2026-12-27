@@ -39,7 +39,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use libretrv_codec::generated::exe_103_457 as wire;
-use libretrv_codec::{Message, RawMessage};
+use libretrv_codec::{Message, RawMessage, portals};
 use libretrv_entity::UpdateBuilder;
 use libretrv_store::{AccountId, mask_glyph_id};
 use libretrv_world::custom_items::CustomItems;
@@ -724,6 +724,11 @@ async fn handle(
         wire::WorldRename::TYPE_ID => rename_world(player, conn, entry, &message).await?,
         wire::SlashCommandListRequest::TYPE_ID => conn.send(&crate::slash::list()).await?,
         wire::SlashCommand::TYPE_ID => slash_command(player, conn, &message).await?,
+        portals::Cross::TYPE_ID | portals::TwinHere::TYPE_ID | portals::LeavePocket::TYPE_ID
+            if entry.joined =>
+        {
+            portal_message(player, conn, entry, &message);
+        }
         // The lair prompt's yes (builder FUN_140441880): a delve's laggard taken ahead.
         // The world connection is assumed, its handler sitting beside
         // RENAME_WORLD_RESULT's.
@@ -737,6 +742,28 @@ async fn handle(
         }
     }
     Ok(())
+}
+
+/// What a client that knows portals says of them (`libretrv_codec::portals`), for the world host in
+/// the order it came with the player's moves; no other client says any of it.
+fn portal_message(player: &Player<'_>, conn: &mut Conn, entry: &Entry, message: &RawMessage) {
+    let (session, host) = (player.session, &player.instance.host);
+    let arrived = std::time::Instant::now();
+    let posted = if let Some(cross) = portals::Cross::from_raw(message) {
+        let excused = entry.actions.excuses(Instant::now());
+        host.post_world(move |_, world| world.cross(session, cross, arrived, excused))
+    } else if let Some(portals::TwinHere { slot }) = portals::TwinHere::from_raw(message) {
+        host.post_world(move |store, world| world.lay_twin(store, session, slot))
+    } else if message.type_id == portals::LeavePocket::TYPE_ID {
+        host.post_world(move |_, world| _ = world.go_outside(session))
+    } else {
+        conn.outcome(message.type_id, Outcome::Undecodable);
+        debug!(message = %type_name(message.type_id), "a message about portals does not decode");
+        return;
+    };
+    if !posted {
+        trace!("the world host is gone; a message about portals dropped");
+    }
 }
 
 /// `/renameworld <name>`, `WORLD_RENAME {0: name}` (its builder `FUN_140476570` sends it on

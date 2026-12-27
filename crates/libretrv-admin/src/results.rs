@@ -857,6 +857,29 @@ pub struct CornerstonePockets {
     pub home: Option<u8>,
     /// The slots in pockets.
     pub pockets: Vec<u8>,
+    /// The doorways between its slots, each end that stands; none without `world.linked_slots`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub doors: Vec<CornerstoneDoor>,
+}
+
+/// One end of a doorway between linked slots: a shape of portal panes in a build that stands.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CornerstoneDoor {
+    /// Its number in its world, for `cross`: another each time it opens.
+    pub id: u32,
+    /// The slot it is in.
+    pub slot: u8,
+    /// The lowest cell of the box about its panes, in the world.
+    pub at: [i32; 3],
+    /// How many cells that is wide and high.
+    pub size: [i32; 2],
+    /// The axis one goes through it along, `x` or `z`.
+    pub axis: String,
+    /// `waits`, `many`, `apart`, `coming`, `full` or `open`.
+    pub state: String,
+    /// The slot it leads to, when it is one of two.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<u8>,
 }
 
 /// Result of `mob.list`.

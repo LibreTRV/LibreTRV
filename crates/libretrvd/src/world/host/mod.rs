@@ -118,6 +118,7 @@ pub(crate) mod geode;
 mod golden_thread;
 mod likes;
 mod linked_portals;
+mod links;
 mod lootbox;
 mod mapdata;
 mod market;
@@ -1246,6 +1247,8 @@ struct Member {
     flags: crate::world::content::ClientFlags,
     /// The movement checks in this world (`motion`).
     moves: motion::MoveCheck,
+    /// How often it may go through doorways yet (`links`).
+    crossings: links::Crossings,
 }
 
 /// The names the logs use for the connections that a [`Member`]'s lanes feed ([`Member::note`]).
@@ -1754,6 +1757,7 @@ fn event_subject(event: &WorldEvent) -> Option<u64> {
         WorldEvent::PlayerDespawned { entity }
         | WorldEvent::PlayerMoved { entity, .. }
         | WorldEvent::ClassChanged { entity, .. }
+        | WorldEvent::PlayerCrossed { entity, .. }
         | WorldEvent::HealthRegenerated { entity, .. } => Some(entity.0),
         WorldEvent::PlayerHurt { victim, .. }
         | WorldEvent::PlayerDied { victim, .. }
@@ -2605,6 +2609,7 @@ impl WorldHost {
                 titles,
                 flags,
                 moves: motion::MoveCheck::default(),
+                crossings: links::Crossings::default(),
             },
         );
         if revamped {
@@ -4265,6 +4270,9 @@ impl WorldHost {
             return;
         };
         let to = [position.x, position.y, position.z];
+        if self.waits_for_client(session, arrived) {
+            return;
+        }
         if !self.stays(session, position, arrived) {
             return;
         }
@@ -5548,6 +5556,7 @@ impl WorldHost {
         let ticked = Instant::now();
         let routed_events = events.len();
         self.route_engine(store, events, now);
+        self.follow_links(store, now);
         self.tend_gateways(store, now);
         self.count_acts(store);
         self.collect_companions(store);

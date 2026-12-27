@@ -22,13 +22,14 @@ pub(crate) struct Pockets {
 impl WorldHost {
     /// `cornerstone.pocket`: `account`'s player is taken into the pocket of `owner`'s `slot` or out
     /// of the one it is in, or `owner`'s builds of `slot`, of each other slot without one, stand in
-    /// pockets or are taken up again. An owner's own slot stands when it goes in.
+    /// pockets or are taken up again. An owner's own slot stands when it goes in. Or the player goes
+    /// through the open doorway `door`.
     pub(crate) fn pocket(
         &mut self,
         store: &mut Store,
         (account, owner): (AccountId, AccountId),
         action: PocketAction,
-        slot: Option<u8>,
+        (slot, door): (Option<u8>, Option<u32>),
     ) -> Result<Pockets, WorldError> {
         let now = Instant::now();
         let (standing, home) = self.registry.standing_slots(owner);
@@ -63,6 +64,10 @@ impl WorldHost {
                     self.bring(session, to, events);
                 }
             }
+            PocketAction::Cross => {
+                let session = here(self.session_of_account(account))?;
+                self.walk_through(session, door.unwrap_or_default());
+            }
         }
         let (standing, home) = self.registry.standing_slots(owner);
         let pockets = standing.into_iter().filter(|slot| Some(*slot) != home);
@@ -74,7 +79,7 @@ impl WorldHost {
 
     /// `session`'s player is at `to` now, in another space, as `events` tell the others: its client
     /// goes there and gets the columns.
-    fn bring(&mut self, session: SessionId, to: Position, events: Vec<Outgoing>) {
+    pub(super) fn bring(&mut self, session: SessionId, to: Position, events: Vec<Outgoing>) {
         let Some(entity) = self.members.get(&session).map(|member| member.entity.0) else {
             return;
         };

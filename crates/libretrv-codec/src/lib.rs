@@ -14,6 +14,7 @@ pub mod generated;
 pub mod keys;
 pub mod limits;
 pub mod netevent;
+pub mod portals;
 pub mod raw;
 pub mod revamp;
 pub mod secret;

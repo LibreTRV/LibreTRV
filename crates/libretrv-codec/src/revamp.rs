@@ -47,14 +47,14 @@ pub fn read_known(body: &EnvelopePayload, limits: ParseLimits) -> Result<Vec<Str
 
 /// Reads what a message of ours holds, each by its field number; `None` when one is missing or of
 /// another form.
-struct Held<'a>(&'a RawMessage);
+pub(crate) struct Held<'a>(pub(crate) &'a RawMessage);
 
 impl Held<'_> {
-    fn value(&self, num: u32) -> Option<&RawValue> {
+    pub(crate) fn value(&self, num: u32) -> Option<&RawValue> {
         Some(&self.0.field(num)?.value)
     }
 
-    fn uint<T: TryFrom<i128>>(&self, num: u32) -> Option<T> {
+    pub(crate) fn uint<T: TryFrom<i128>>(&self, num: u32) -> Option<T> {
         T::try_from(self.value(num)?.as_int()?).ok()
     }
 

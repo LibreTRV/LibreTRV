@@ -2695,6 +2695,7 @@ mod golden_thread;
 mod hub_dressing;
 mod inventory;
 mod leveling;
+mod links;
 mod loot_and_rooms;
 mod map_stream;
 mod market;

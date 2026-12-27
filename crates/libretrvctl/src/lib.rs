@@ -1099,11 +1099,13 @@ fn plan(command: Command) -> Result<Plan, Failure> {
             action,
             slot,
             of,
+            door,
         }) => Request::CornerstonePocket(libretrv_admin::CornerstonePocketParams {
             account,
             action: action.into(),
             slot,
             of,
+            door,
         }),
         Command::Audit(AuditCommand::Tail { n, action }) => Request::AuditTail(AuditTailParams {
             n,

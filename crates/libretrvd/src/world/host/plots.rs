@@ -54,12 +54,16 @@ impl WorldHost {
         else {
             return false;
         };
-        let Some(plot) = instance
-            .plots()
-            .find(|plot| i64::try_from(plot.id.0) == Ok(subject) && !plot.pocket)
-        else {
+        let mut plots = instance.plots();
+        let Some(plot) = plots.find(|plot| i64::try_from(plot.id.0) == Ok(subject)) else {
             return false;
         };
+        if plot.pocket {
+            // Nobody claims a pocket's: it is the way out.
+            drop(plots);
+            return self.go_outside(session);
+        }
+        drop(plots);
         let at = instance
             .player(session)
             .map(|view| [view.position.x, view.position.y, view.position.z]);

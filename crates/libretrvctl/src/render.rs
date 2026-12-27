@@ -713,7 +713,22 @@ pub(crate) fn cornerstone_pockets(
         [] => writeln!(out, "none in a pocket"),
         [one] => writeln!(out, "slot {one} in a pocket"),
         some => writeln!(out, "slots {} in pockets", some.join(", ")),
+    }?;
+    for door in &report.doors {
+        let ([x, y, z], [wide, high]) = (door.at, door.size);
+        let to = door
+            .to
+            .map_or_else(String::new, |to| format!(" to slot {to}"));
+        writeln!(
+            out,
+            "door {}: slot {}, {wide} x {high} along {} at {x} {y} {z}, {}{to}",
+            door.id,
+            door.slot,
+            if door.axis == "x" { "z" } else { "x" },
+            clean(&door.state),
+        )?;
     }
+    Ok(())
 }
 
 /// `import status`, `import arm`, `import cancel`, `import skip`.

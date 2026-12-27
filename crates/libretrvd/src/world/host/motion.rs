@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use libretrv_world::{Position, SessionId};
 use tracing::{debug, info, warn};
 
-use super::{Delivery, Seat, WorldHost};
+use super::{Delivery, Member, Seat, WorldHost};
 use crate::protocol;
 
 /// The movement speed stat (`libretrv_world::stats::NAMES`).
@@ -49,6 +49,9 @@ pub(super) struct MoveCheck {
     told: Option<Instant>,
     /// When the server last sent its client somewhere, by `TeleportTo`.
     pub(super) sent: Option<Instant>,
+    /// Where its client was sent back to after a crossing that was refused, and when it was last
+    /// told so: until it says it is there, it goes on from where it isn't.
+    refused: Option<([f32; 3], Instant)>,
 }
 
 /// What a move is found to be.
@@ -62,11 +65,31 @@ pub(super) enum Verdict {
     Snap { past: f32, back: [f32; 3] },
 }
 
+impl Member {
+    /// The player is at `at` since `now` without having gone there: its next move goes from there,
+    /// and nothing of it counts the way.
+    fn put(&mut self, at: [f32; 3], now: Instant) {
+        self.moves.put(at, now);
+        self.walk = None;
+        (self.carried, self.transform_at) = (None, None);
+        for tender in self.tenders.iter_mut().chain(&mut self.ally_tenders) {
+            tender.last = None;
+        }
+    }
+}
+
 impl MoveCheck {
     /// The server put the player at `at`, at `now`: its next move goes from there.
     fn put(&mut self, at: [f32; 3], now: Instant) {
         self.last = Some((at, now));
         self.snapped = false;
+    }
+
+    /// Whether a player of `speed` blocks a second can have come to `to` by `at` since its last
+    /// move, by the budget of [`MoveCheck::check`].
+    fn reaches(&self, to: [f32; 3], at: Instant, speed: f32) -> bool {
+        self.last
+            .is_none_or(|(from, then)| past(from, to, at, then, speed) <= 0.0)
     }
 
     /// The verdict on a move to `to`, arriving `at`, by a player of `speed` blocks a second,
@@ -83,12 +106,8 @@ impl MoveCheck {
         let Some((from, then)) = self.last.replace((to, at)) else {
             return Verdict::Fine;
         };
-        let span = at.saturating_duration_since(then).max(MIN_SPAN);
-        let [dx, dy, dz] = [0, 1, 2].map(|i| to[i] - from[i]);
-        let moved = dx.hypot(dz).hypot(dy.max(0.0));
-        let budget = speed.max(MIN_SPEED) * SLACK * span.as_secs_f32() + ALLOWANCE;
-        let past = moved - budget;
-        if excused || !moved.is_finite() || past <= 0.0 {
+        let past = past(from, to, at, then, speed);
+        if excused || !past.is_finite() || past <= 0.0 {
             self.snapped = false;
             return Verdict::Fine;
         }
@@ -114,7 +133,83 @@ impl MoveCheck {
     }
 }
 
+/// How many blocks a move from `from`, `then`, to `to`, `at`, is past what a player of `speed`
+/// blocks a second may go in the time.
+fn past(from: [f32; 3], to: [f32; 3], at: Instant, then: Instant, speed: f32) -> f32 {
+    let span = at.saturating_duration_since(then).max(MIN_SPAN);
+    let [dx, dy, dz] = [0, 1, 2].map(|i| to[i] - from[i]);
+    let moved = dx.hypot(dz).hypot(dy.max(0.0));
+    moved - (speed.max(MIN_SPEED) * SLACK * span.as_secs_f32() + ALLOWANCE)
+}
+
 impl WorldHost {
+    /// How fast `session`'s player may go by the movement checks, in blocks a second.
+    fn top_speed(&self, session: SessionId) -> f32 {
+        self.registry.stats(session).map_or(0.0, |stats| {
+            stats.value(MOVEMENT_SPEED).max(stats.value(GLIDE)) * BLOCKS_PER_POINT
+        })
+    }
+
+    /// Whether `session`'s player can have come to `at` by `arrived` since its last move.
+    pub(super) fn within_reach_of(
+        &self,
+        session: SessionId,
+        at: [f32; 3],
+        arrived: Instant,
+    ) -> bool {
+        let speed = self.top_speed(session);
+        let member = self.members.get(&session);
+        member.is_some_and(|member| member.moves.reaches(at, arrived, speed))
+    }
+
+    /// `session`'s player went through a doorway and is at `to` since `arrived`: its next move goes
+    /// from there, and what follows its way, a mount's trampling, begins anew.
+    pub(super) fn put_beyond(&mut self, session: SessionId, to: [f32; 3], arrived: Instant) {
+        if let Some(member) = self.members.get_mut(&session) {
+            member.put(to, arrived);
+        }
+    }
+
+    /// `session`'s client went where its player can't: it is sent back, and what it does counts for
+    /// nothing until it says it is there ([`WorldHost::teleport_finished`]).
+    pub(super) fn refuse_place(&mut self, session: SessionId, now: Instant) {
+        self.send_back(session, now);
+        let at = self.registry.place_of(session).map(Position::to_array);
+        if let Some(member) = self.members.get_mut(&session) {
+            member.moves.refused = at.map(|at| (at, now));
+            if let Some(at) = at {
+                member.put(at, now);
+            }
+        }
+    }
+
+    /// Whether `session`'s client was sent back and hasn't said it is there, so that what came of it
+    /// at `arrived` counts for nothing. It is told again now and then.
+    pub(super) fn waits_for_client(&mut self, session: SessionId, arrived: Instant) -> bool {
+        let member = self.members.get(&session);
+        let Some((_, told)) = member.and_then(|member| member.moves.refused) else {
+            return false;
+        };
+        if arrived.saturating_duration_since(told) >= SENT_AGAIN {
+            self.refuse_place(session, arrived);
+        }
+        true
+    }
+
+    /// `session`'s client says it is `at` where a `TeleportTo` sent it, `None` where it didn't say.
+    pub(crate) fn teleport_finished(&mut self, session: SessionId, at: Option<[f32; 3]>) {
+        if let Some(member) = self.members.get_mut(&session)
+            && let Some((back, _)) = member.moves.refused
+        {
+            // One that was on its way before leads elsewhere.
+            let gap = |at: [f32; 3]| (0..3).map(|i| (at[i] - back[i]).abs()).fold(0.0, f32::max);
+            if at.is_none_or(|at| gap(at) < 1.0) {
+                member.moves.refused = None;
+            }
+        }
+        self.delve_teleport_finished(session);
+    }
+
     /// The server sent `session`'s player's client to `to` by `TeleportTo`, now. Out of a pocket
     /// (`libretrv_world::pockets`) it is there at once; into one no teleport leads that doesn't say
     /// so ([`WorldHost::pocket`]), and its client is sent back.
@@ -135,12 +230,7 @@ impl WorldHost {
         member.moves.sent = Some(now);
         let across = |from| instance.is_some_and(|instance| !instance.same_space(from, to));
         if member.moves.last.is_some_and(|(from, _)| across(from)) {
-            member.moves.put(to, now);
-            member.walk = None;
-            (member.carried, member.transform_at) = (None, None);
-            for tender in member.tenders.iter_mut().chain(&mut member.ally_tenders) {
-                tender.last = None;
-            }
+            member.put(to, now);
         }
     }
 
@@ -184,9 +274,7 @@ impl WorldHost {
         arrived: Instant,
         excused: bool,
     ) -> bool {
-        let speed = self.registry.stats(session).map_or(0.0, |stats| {
-            stats.value(MOVEMENT_SPEED).max(stats.value(GLIDE)) * BLOCKS_PER_POINT
-        });
+        let speed = self.top_speed(session);
         let snap = self.snap_back;
         let Some(member) = self.members.get_mut(&session) else {
             return true;

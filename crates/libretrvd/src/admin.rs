@@ -2956,11 +2956,11 @@ impl Backend {
             Some(of) => self.account_id(of).await?,
             None => id,
         };
-        let (action, slot) = (params.action, params.slot);
+        let (action, slot, door) = (params.action, params.slot, params.door);
         let report = self
             .for_account(id, move |store, host| {
                 let account = label(&existing(store, owner)?);
-                let standing = host.pocket(store, (id, owner), action, slot)?;
+                let standing = host.pocket(store, (id, owner), action, (slot, door))?;
                 if action != libretrv_admin::PocketAction::Show {
                     let slot = slot.map_or_else(String::new, |slot| format!(" slot {slot}"));
                     let note = format!("{action:?}{slot} of account {owner}").to_lowercase();
@@ -2971,6 +2971,7 @@ impl Backend {
                     account,
                     home: standing.home,
                     pockets: standing.pockets,
+                    doors: host.doors_shown(owner),
                 })
             })
             .await?;

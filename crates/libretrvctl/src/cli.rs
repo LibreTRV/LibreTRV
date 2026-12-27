@@ -743,6 +743,9 @@ pub enum CornerstoneCommand {
         /// Whose pocket to enter; the player's own without it.
         #[arg(long, value_name = "ACCOUNT", value_parser = quiet::<AccountRef>())]
         of: Option<AccountRef>,
+        /// The doorway to cross, as `show` numbers the ends of those there are.
+        #[arg(long, value_name = "ID")]
+        door: Option<u32>,
     },
 }
 
@@ -759,6 +762,8 @@ pub enum PocketVerb {
     Enter,
     /// Take the player out again, to where it went in.
     Leave,
+    /// Put the player, a puppet's for one, before an open doorway and have it go through.
+    Cross,
 }
 
 impl From<PocketVerb> for libretrv_admin::PocketAction {
@@ -769,6 +774,7 @@ impl From<PocketVerb> for libretrv_admin::PocketAction {
             PocketVerb::Close => Self::Close,
             PocketVerb::Enter => Self::Enter,
             PocketVerb::Leave => Self::Leave,
+            PocketVerb::Cross => Self::Cross,
         }
     }
 }

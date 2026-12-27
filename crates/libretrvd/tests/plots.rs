@@ -125,6 +125,22 @@ async fn hub_with(prepare: Option<Prepare>) -> Harness {
 
 /// [`hub_with`], its map streamed as `map_stream` says.
 async fn streaming_hub(prepare: Option<Prepare>, map_stream: Option<MapStreamSettings>) -> Harness {
+    start_hub(prepare, map_stream, None).await
+}
+
+/// [`streaming_hub`] over `world_content`.
+async fn streaming_hub_of(
+    prepare: Option<Prepare>,
+    world_content: Option<Arc<libretrv_world::WorldContent>>,
+) -> Harness {
+    start_hub(prepare, Some(MapStreamSettings::default()), world_content).await
+}
+
+async fn start_hub(
+    prepare: Option<Prepare>,
+    map_stream: Option<MapStreamSettings>,
+    world_content: Option<Arc<libretrv_world::WorldContent>>,
+) -> Harness {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("entry.jsonl");
     let columns = [
@@ -143,6 +159,7 @@ async fn streaming_hub(prepare: Option<Prepare>, map_stream: Option<MapStreamSet
         map_beyond: Some(MapBeyond::Captured),
         map_stream,
         prepare,
+        world_content,
         ..Options::default()
     })
     .await
@@ -1119,6 +1136,7 @@ async fn pocket_command_takes_there_and_back() {
             action,
             slot,
             of: None,
+            door: None,
         })
     };
     let enter = pocket(PocketAction::Enter, Some(1));
@@ -1170,6 +1188,164 @@ async fn pocket_command_takes_there_and_back() {
     let show = pocket(PocketAction::Show, None);
     let stands: CornerstonePockets = admin.call_as(&show).await.unwrap();
     assert_eq!((stands.home, stands.pockets.len()), (None, 0));
+}
+
+/// Content whose items are portal panes, linked slots in use.
+fn content_with_panes() -> Arc<libretrv_world::WorldContent> {
+    use libretrv_content::portals::{PANE, PANE_ITEM};
+    use libretrv_content::tables::{ItemCatalog, ItemDef, PlaceableItem, PlaceableItems};
+    let mut content = Arc::unwrap_or_clone(tables::placeholder());
+    let pane = PlaceableItem {
+        path: PANE_ITEM.into(),
+        material: PANE,
+        places: None,
+        record: Vec::new(),
+    };
+    let items = PlaceableItems { items: vec![pane] };
+    content.blocks = content.blocks.clone().with_items(&items).unwrap();
+    let pane = ItemDef {
+        category: "Blocks".into(),
+        stackable: true,
+        places_instead: Some(PANE),
+        ..ItemDef::new(PANE_ITEM)
+    };
+    content.items = Arc::new(ItemCatalog::from_items(vec![pane]));
+    content.linked_slots = true;
+    Arc::new(content)
+}
+
+/// Linked slots over the wire: a client that says it knows portals is told so at its entry, asks to
+/// be taken into its slot 1, leaves it, and goes through the door that two shapes make; one that
+/// says it went through where there is none is sent back. The doors' numbers and places are those
+/// `cornerstone.pocket` shows.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn linked_slots_over_the_wire() {
+    use libretrv_codec::portals::{Cross, Doors, LeavePocket, Shapes, State, TwinHere};
+    use libretrv_content::portals::Portals;
+
+    let prepare: Prepare = Box::new(|store: &mut Store| {
+        // Each slot's build is one door of 2 by 2 panes, as an owner laid it.
+        let account = builder_with_a_build(store);
+        let blocks = &content_with_panes().blocks;
+        let pane = Block::Palette(blocks.pane().unwrap());
+        for (slot, z) in [(0, 6), (1, 9)] {
+            let cells = [6, 7, 262, 263].map(|at| (at + 16 * z + 256 * 50, pane));
+            let blob = libretrv_world::voxels::encode(LOT_DIMS, &cells.into(), blocks).unwrap();
+            let mut cornerstones = store.cornerstones();
+            cornerstones.save(account, slot, None, &blob, None).unwrap();
+        }
+    });
+    let harness = streaming_hub_of(Some(prepare), Some(content_with_panes())).await;
+    let knows = Portals::builtin().name();
+    let mut player = support::enter_knowing(
+        &harness,
+        BUILDER,
+        "builder@example.invalid",
+        73,
+        (None, &[&knows]),
+    )
+    .await;
+    let actor = player.entity;
+    let plots = entered(&mut player).await;
+    let in_use = next_of(&mut player.world, Shapes::from_raw).await;
+    assert_eq!(in_use.shapes, []);
+    move_to(&mut player, NEAR[0], 1.0).await;
+    player.world.send(&claim(actor, plots[0], 1)).await;
+    // The shapes of both slots, read from builds without a list; then the door opens.
+    let own = loop {
+        let own = next_of(&mut player.world, Shapes::from_raw).await;
+        if own.stands[1] == 2 {
+            break own;
+        }
+    };
+    let alike: Vec<(u8, u32)> = own.shapes.iter().map(|own| (own.slot, own.alike)).collect();
+    assert_eq!(alike, [(0, 2), (1, 2)]);
+    let open = |doors: &Doors| {
+        let mut open = doors.doors.iter();
+        open.find(|door| matches!(door.state, State::Open { .. }))
+            .cloned()
+    };
+    let home = loop {
+        let doors = next_of(&mut player.world, Doors::from_raw).await;
+        if let Some(door) = open(&doors).filter(|_| doors.lot == LOTS[0].origin) {
+            break door;
+        }
+    };
+    let State::Open { leads, to, .. } = home.state else {
+        panic!("{home:?}")
+    };
+    assert_eq!(to, 1);
+
+    // Through it from the plot, a few blocks off: the lot faces 1.
+    let (across, _) = home.opening.axis.across();
+    let mut foot = home.opening.corner.map(|v| v as f32 + 0.5);
+    foot[1] = home.opening.corner[1] as f32;
+    foot[across] += 0.1;
+    let cross = |place| Cross {
+        door: home.id,
+        place,
+        velocity: [0.0; 3],
+        yaw: 0.0,
+        pitch: 0.0,
+    };
+    let there = leads.place(foot);
+    // Beside it first.
+    let mut beside = there;
+    beside[[2, 1, 0][across]] += 4.0;
+    player.world.send(&cross(beside).to_raw()).await;
+    let back = teleported(&mut player.world, actor).await;
+    assert_eq!(back, NEAR[0]);
+    player.world.send(&finish_teleport(actor, back)).await;
+    player.world.send(&cross(there).to_raw()).await;
+    // It hears nothing of its own step; the key takes it back to where it went in.
+    player.world.send(&LeavePocket.to_raw()).await;
+    assert_eq!(teleported(&mut player.world, actor).await, NEAR[0]);
+
+    let mut admin = harness.admin().await;
+    let show = Request::CornerstonePocket(CornerstonePocketParams {
+        account: AccountRef::Name(DisplayName::new("Builder").unwrap()),
+        action: PocketAction::Show,
+        slot: None,
+        of: None,
+        door: None,
+    });
+    let stands: CornerstonePockets = admin.call_as(&show).await.unwrap();
+    let shown = stands.doors.iter().find(|door| door.slot == 0).unwrap();
+    assert_eq!(
+        (shown.id, shown.at, &shown.state[..]),
+        (home.id, home.opening.corner, "open")
+    );
+
+    // Into another slot, to lay a twin.
+    player.world.send(&TwinHere { slot: 3 }.to_raw()).await;
+    let twin = teleported(&mut player.world, actor).await;
+    assert!(twin[0] > 2_048.0 && twin[2] > 2_048.0, "{twin:?}");
+    let own = next_of(&mut player.world, Shapes::from_raw).await;
+    assert_eq!(own.stands, [1, 2, 0, 2, 0]);
+}
+
+/// The next message of `conn` that `read` reads.
+async fn next_of<T>(conn: &mut Client, read: impl Fn(&RawMessage) -> Option<T>) -> T {
+    loop {
+        if let Some(read) = read(&conn.next().await) {
+            return read;
+        }
+    }
+}
+
+/// `FinishTeleport (at)`, as a client says it is where it was sent.
+fn finish_teleport(actor: u64, at: [f32; 3]) -> RawMessage {
+    wire::WorldNetEvent {
+        entity_id: actor,
+        params: libretrv_codec::Blob::new(
+            "NetEventParams",
+            net_event::encode_params(&[Param::Vec3f(at)]),
+        ),
+        event_name: net_event::FINISH_TELEPORT.to_owned(),
+        event_constant: Some(net_event::MOVEMENT_CONSTANT),
+        ..Default::default()
+    }
+    .to_raw()
 }
 
 /// Where the next `TeleportTo` of `entity` leads.

@@ -660,7 +660,7 @@ pub(super) struct Answer {
     pub(super) ride_blocked: Option<bool>,
     /// `FinishTeleport`: the client stands where its teleport put it, for the world host's delve
     /// hooks ([`super::host::WorldHost::delve_teleport_finished`]).
-    pub(super) teleported: bool,
+    pub(super) teleported: Option<Option<[f32; 3]>>,
     /// A cave's calls for the world host ([`super::host::WorldHost::geode_ask`]), in order.
     pub(super) geode: Vec<geode::Ask>,
 }
@@ -698,7 +698,7 @@ impl Answer {
         self.inputs.extend(other.inputs);
         self.draws.extend(other.draws);
         self.ride_blocked = other.ride_blocked.or(self.ride_blocked);
-        self.teleported |= other.teleported;
+        self.teleported = other.teleported.or(self.teleported);
         self.geode.extend(other.geode);
     }
 
@@ -1346,7 +1346,10 @@ impl Actions {
             }
             // FinishTeleport closes the server's TeleportTo: no answer; a delve's hooks take it.
             net_event::FINISH_TELEPORT => Some(Answer {
-                teleported: true,
+                teleported: Some(match params.first() {
+                    Some(Param::Vec3f(at)) => Some(*at),
+                    _ => None,
+                }),
                 ..Answer::default()
             }),
             // FinishPing closes the server's Ping: no answer.
@@ -2887,9 +2890,9 @@ impl Actions {
         if let Some(interaction) = interactive {
             self.post_interactive(shared, host, session, interaction);
         }
-        if teleported {
+        if let Some(at) = teleported {
             post_bounded!(self, host, shared, "a teleport's end", |_, world| {
-                world.delve_teleport_finished(session);
+                world.teleport_finished(session, at);
             });
         }
         for ask in geode {

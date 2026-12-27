@@ -10,6 +10,7 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+libretrv-doors.workspace = true
 libretrv-schema.workspace = true
 bytes.workspace = true
 flate2.workspace = true

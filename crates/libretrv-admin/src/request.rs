@@ -1417,6 +1417,9 @@ pub struct CornerstonePocketParams {
     /// Whose pocket `enter` goes into: the account's own without it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub of: Option<AccountRef>,
+    /// The doorway end `cross` goes through, as `show` numbers them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub door: Option<u32>,
 }
 
 /// What `cornerstone.pocket` does.
@@ -1433,6 +1436,9 @@ pub enum PocketAction {
     Enter,
     /// The player is taken out of the pocket it is in, to where it went in.
     Leave,
+    /// The player is put before an open doorway between linked slots and goes through, as its own
+    /// client would have it: to look at others who do.
+    Cross,
 }
 
 /// Parameters of `cornerstone.import`.
@@ -3240,6 +3246,11 @@ impl Request {
             {
                 Err(InvalidValue::new("enter names a slot"))
             }
+            Self::CornerstonePocket(params)
+                if (params.action == PocketAction::Cross) != params.door.is_some() =>
+            {
+                Err(InvalidValue::new("cross, and nothing else, names a door"))
+            }
             Self::TowerRun(params)
                 if params.kit.is_empty()
                     || params.kit.len() > KIT_NAME_MAX
@@ -4207,6 +4218,7 @@ mod tests {
                     action: PocketAction::Enter,
                     slot: Some(4),
                     of: Some(AccountRef::Id(AccountId(5))),
+                    door: None,
                 }),
                 json!({"method": "cornerstone.pocket",
                        "params": {"account": 3, "action": "enter", "slot": 4, "of": 5}}),
@@ -5105,6 +5117,7 @@ mod tests {
                 action,
                 slot,
                 of: None,
+                door: None,
             })
             .validate()
         };
