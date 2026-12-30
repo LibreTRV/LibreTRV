@@ -34,6 +34,7 @@ pub(crate) fn on(switch: Switch, config: &Config) -> bool {
         Switch::Everdark => config.world.everdark,
         Switch::Drowned => config.world.drowned,
         Switch::Skylands => config.world.skylands,
+        Switch::TinyQuests => config.world.tiny_quests,
     }
 }
 

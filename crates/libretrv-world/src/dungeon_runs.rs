@@ -878,6 +878,8 @@ pub(crate) struct Runs {
     pub(crate) standing: Vec<crate::objects::ObjectSpec>,
     /// The vaults standing, by entity, and their locks ([`crate::locks`]).
     pub(crate) vaults: BTreeMap<EntityId, crate::locks::Vault>,
+    /// The Tiny Quests' machines standing.
+    pub(crate) machines: BTreeMap<EntityId, crate::tiny_quests::TinyMachine>,
     /// The waves' loot due ([`crate::skulls`]).
     pub(crate) wave_loot: Vec<crate::skulls::WaveLoot>,
     /// When a run's first totem first started, which starts the run's clock

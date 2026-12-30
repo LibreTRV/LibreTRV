@@ -339,6 +339,7 @@ pub struct ServerBuilder {
     hub_entry: Option<Arc<HubEntry>>,
     notifier: Arc<dyn Notifier>,
     world_content: Option<Arc<WorldContent>>,
+    tiny_quests: bool,
     battle_block: bool,
     class_numbering: Option<ClassNumbering>,
     chat_accounts: Vec<AccountId>,
@@ -469,6 +470,7 @@ impl ServerBuilder {
             hub_entry: None,
             notifier: Arc::new(NoopNotifier),
             world_content: None,
+            tiny_quests: false,
             battle_block: false,
             class_numbering: None,
             chat_accounts: Vec::new(),
@@ -946,6 +948,13 @@ impl ServerBuilder {
         self.adventure2_served(libretrv_world::worlds::adventure2::SKYLANDS, on)
     }
 
+    /// `world.tiny_quests`: finished quests leave Tiny Quest machines; off by default.
+    #[must_use]
+    pub fn tiny_quests(mut self, on: bool) -> Self {
+        self.tiny_quests = on;
+        self
+    }
+
     /// `world.battle_block`: Battle Block takes lethal hits and its Battery sells; off by default.
     #[must_use]
     pub fn battle_block(mut self, on: bool) -> Self {
@@ -1214,6 +1223,7 @@ impl ServerBuilder {
         let (content, data_texts) = crate::reload::data_at_start(content, self.data_dir.as_deref())
             .map_err(StartError::Invalid)?;
         let on = std::sync::atomic::Ordering::Relaxed;
+        content.tiny_quests_on.store(self.tiny_quests, on);
         content.battle_block_on.store(self.battle_block, on);
         let classes = self
             .class_numbering

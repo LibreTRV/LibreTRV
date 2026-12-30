@@ -4774,6 +4774,7 @@ impl Instance {
                 if self.sim.ents.device.contains_key(&entity) {
                     return self.remove_device(entity);
                 }
+                self.runs.machines.remove(&entity);
                 self.sim.remove_prop(entity);
                 self.to_all(&WorldEvent::PropRemoved { entity, position })
             })
@@ -4876,6 +4877,9 @@ impl Instance {
         if prop.prop.delve_kind().is_some() {
             return None;
         }
+        if let Some(machine) = self.machine_shown(id) {
+            return Some(machine);
+        }
         let totem = self.standing(id).map(|(_, totem)| totem.quest);
         let heart = || self.heart_quest(id);
         Some(WorldEvent::PropSpawned {
@@ -4977,6 +4981,7 @@ impl Instance {
         };
         let run_chest = run.chest;
         let kit = run.dungeon.kit.name.clone();
+        let colosseum = crate::invasions::colosseum_of(&run.dungeon).is_some();
         let room_run = room.and_then(|room| self.pads()?.runs().get(room));
         // The quest its clear ends, which credits its players (crate::world_quests): an adventure
         // dungeon's boss quest, or a room's boss spot quest.
@@ -5053,10 +5058,19 @@ impl Instance {
             }
         }
         if let Some(at) = offer {
-            events.extend(self.stand_offer(origin, at));
+            events.extend(self.stand_offer(origin, at, now));
         }
         if let Some((_, _, ended)) = quest_end {
             events.extend(ended);
+            let boss = |kill: &&crate::kill_quests::Kill| {
+                kill.quest.role != crate::kill_quests::QuestRole::Lesser
+            };
+            let kills = self.runs.quests.get(&origin);
+            let quest = kills.and_then(|kills| kills.iter().find(boss));
+            let quest = quest.map(|kill| kill.quest.clone());
+            if let Some(quest) = quest.filter(|_| !colosseum) {
+                events.extend(self.leave_machine(origin, &quest, now));
+            }
             events.extend(self.mark_large_end(origin));
         }
         events.extend(self.to_all(&WorldEvent::DungeonsCleared));
@@ -5151,6 +5165,7 @@ impl Instance {
                 (self.runs.vaults.get(&id)).is_some_and(crate::locks::Vault::waits)
             }
             Some(prop) if prop.is_chest() => self.sim.takes_hits(id),
+            Some(Prop::Offer) => self.runs.machines.contains_key(&id),
             _ => false,
         }
     }

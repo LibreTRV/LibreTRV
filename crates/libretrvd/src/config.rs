@@ -669,6 +669,10 @@ pub struct WorldConfig {
     /// refused. Its Larges come from `dungeons`, its lairs and start pads from `dungeon_archive`.
     #[serde(default = "default_on")]
     pub skylands: bool,
+    /// Whether finished quests leave Tiny Quest machines ([`libretrv_world::tiny_quests`]); off by
+    /// default.
+    #[serde(default)]
+    pub tiny_quests: bool,
     /// Whether Battle Block takes lethal hits and its Battery sells ([`libretrv_world::battle_block`]);
     /// off by default.
     #[serde(default)]

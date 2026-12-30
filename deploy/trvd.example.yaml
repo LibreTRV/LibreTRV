@@ -262,6 +262,8 @@ world:
   # default. Its Larges come from dungeons, its lairs and start pads from dungeon_archive;
   # without them its islands stand empty and players arrive on bare ground.
   # skylands: true
+  # Tiny Quests: a finished lair or dungeon may leave a machine that offers one. Off by default.
+  # tiny_quests: false
   # Battle Block: bought at the Battle Block Battery, each one takes a blow that would have killed. Off by default.
   # battle_block: false
 
