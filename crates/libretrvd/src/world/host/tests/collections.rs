@@ -140,7 +140,8 @@ fn memento_unlocker_collects() {
         })
         .collect();
     assert_eq!(looks, [Val::Str(pet(2))]);
-    let chosen = &f.host.members[&SessionId(1)].selected;
+    let class = f.host.wire_class(SessionId(1)).unwrap();
+    let chosen = &f.host.members[&SessionId(1)].class_selected[&class];
     assert_eq!(chosen.get(&ALLY_KIND), Some(&pet(1)), "the bar keeps pet 1");
 
     // A look she does not own changes nothing; taken off, pet 1 comes back.

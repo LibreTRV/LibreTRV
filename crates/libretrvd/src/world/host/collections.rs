@@ -28,6 +28,11 @@ pub(crate) const FAVORITES_KEY: &str = "favorites";
 /// switch: `true` on, absent or `false` off.
 pub(crate) const COLLECTIONS_ALL_KEY: &str = "collections_all";
 
+/// The key of `profile_meta`'s `extra` under which trvd keeps a player's chosen collectables in
+/// each class: an object from the class wire number (as text) to an object from the
+/// `KCollectionType` (as text) to the key. A class's choice stands over [`COLLECTIONS_KEY`].
+pub(crate) const CLASS_COLLECTIONS_KEY: &str = "class_collections";
+
 /// The key of `profile_meta`'s `extra` under which trvd keeps a player's ally looks, by class
 /// wire number ([`crate::world::content::AllyLook`]).
 pub(crate) const ALLY_LOOKS_KEY: &str = "ally_looks";
@@ -472,12 +477,7 @@ impl WorldHost {
                 }
             }
             if !cleared.is_empty() {
-                let mut chosen: BTreeMap<String, String> =
-                    self.stored_extra(store, account, COLLECTIONS_KEY);
-                for kind in &cleared {
-                    chosen.insert(kind.to_string(), String::new());
-                }
-                self.store_extra(store, account, COLLECTIONS_KEY, &chosen)?;
+                self.clear_selections(store, account, session, &cleared)?;
             }
             let collected = self.stored_collected(store, account);
             self.show_collections(store, session, collected, &cleared);
@@ -512,6 +512,46 @@ impl WorldHost {
         self.show_unlocked(store, session, (&before, &ids), (&[], new), play);
     }
 
+    /// Clears the account's choice of each kind in `cleared` for `session`'s player's active
+    /// class ([`CLASS_COLLECTIONS_KEY`]); the tome's choice is the account's own
+    /// ([`COLLECTIONS_KEY]).
+    fn clear_selections(
+        &self,
+        store: &mut Store,
+        account: AccountId,
+        session: SessionId,
+        cleared: &[i64],
+    ) -> Result<(), StoreError> {
+        let class = self.wire_class(session);
+        let mut chosen: BTreeMap<String, String> =
+            self.stored_extra(store, account, COLLECTIONS_KEY);
+        let mut by_class: BTreeMap<i64, BTreeMap<i64, String>> =
+            self.stored_extra(store, account, CLASS_COLLECTIONS_KEY);
+        let (mut account_wide, mut per_class) = (false, false);
+        for kind in cleared {
+            match (kind == &collection_type::TOME, class) {
+                (false, Some(class)) => {
+                    by_class
+                        .entry(class)
+                        .or_default()
+                        .insert(*kind, String::new());
+                    per_class = true;
+                }
+                _ => {
+                    chosen.insert(kind.to_string(), String::new());
+                    account_wide = true;
+                }
+            }
+        }
+        if account_wide {
+            self.store_extra(store, account, COLLECTIONS_KEY, &chosen)?;
+        }
+        if per_class {
+            self.store_extra(store, account, CLASS_COLLECTIONS_KEY, &by_class)?;
+        }
+        Ok(())
+    }
+
     /// `session`'s player's account now holds `collected`, and the kinds of `cleared` have
     /// nothing chosen. Its collections and bar change in place for it and the others
     /// ([`WorldHost::show_change`]). Then its stats ([`WorldHost::regrant`]), what it wears
@@ -523,10 +563,22 @@ impl WorldHost {
         collected: Collected,
         cleared: &[i64],
     ) {
+        let class = self.wire_class(session);
         self.show_change(store, session, |member| {
             member.collected = collected;
             for kind in cleared {
-                member.selected.insert(*kind, String::new());
+                match (kind == &collection_type::TOME, class) {
+                    (false, Some(class)) => {
+                        member
+                            .class_selected
+                            .entry(class)
+                            .or_default()
+                            .insert(*kind, String::new());
+                    }
+                    _ => {
+                        member.selected.insert(*kind, String::new());
+                    }
+                }
             }
         });
         self.regrant(store, session);

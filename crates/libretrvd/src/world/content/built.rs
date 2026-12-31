@@ -1400,6 +1400,12 @@ impl PlayerBuilder {
         for (kind, key) in ridden {
             profile.collected.insert(*kind, key.clone());
             profile.selected.insert(*kind, key.clone());
+            let class = profile.active_class;
+            profile
+                .class_selected
+                .entry(class)
+                .or_default()
+                .insert(*kind, key.clone());
         }
         let mut styles = std::mem::take(&mut profile.styles);
         let mut costumes = std::mem::take(&mut profile.costumes);
@@ -1562,11 +1568,23 @@ impl PlayerBuilder {
         }
     }
 
-    /// The collectable `profile` has on the bar for the kind at `index` of [`COLLECTION_KINDS`].
-    /// It is the one it chose when it owns it. None when its choice is empty (it took it off, or
-    /// an admin took the chosen one away). Else the kind's [`CollectionKind::pick`]: its default
-    /// when it owns that, else the first it owns.
+    /// The collectable `profile` has on the bar for the kind at `index` of [`COLLECTION_KINDS`]
+    /// in its active class. It is the one it chose when it owns it. None when its choice is empty
+    /// (it took it off, or an admin took the chosen one away). Else the kind's
+    /// [`CollectionKind::pick`]: its default when it owns that, else the first it owns.
     fn selected(&self, profile: Option<&PlayerProfile>, index: usize) -> Option<&Equippable> {
+        let class = profile.map_or(0, |profile| profile.active_class);
+        self.selected_for(profile, index, class)
+    }
+
+    /// [`PlayerBuilder::selected`] for the class of wire number `class`: the class's own choice
+    /// ([`PlayerProfile::selected_in`], [`PlayerProfile::emblems_in`]) over the account-wide one.
+    fn selected_for(
+        &self,
+        profile: Option<&PlayerProfile>,
+        index: usize,
+        class: i64,
+    ) -> Option<&Equippable> {
         let items = self.collections.get(index)?;
         let kind = COLLECTION_KINDS.get(index)?;
         let given = |item: &Equippable| {
@@ -1577,8 +1595,8 @@ impl PlayerBuilder {
             None => given(item),
         };
         let chosen = profile.and_then(|p| match emblem_slot(kind) {
-            Some(slot) => p.emblems.get(slot),
-            None => p.selected.get(&kind.kind),
+            Some(slot) => p.emblems_in(class).get(slot),
+            None => p.selected_in(kind.kind, class),
         });
         let fallback = || {
             if kind.pick == NONE_BY_DEFAULT {
@@ -1623,27 +1641,39 @@ impl PlayerBuilder {
         self.classes.get(subclass)?.subclass_item.as_ref()
     }
 
-    /// The emblems `profile` has in the flask's two slots ([`EMBLEM_SLOT_TYPES`]), "" for none:
-    /// those of [`PlayerProfile::emblems`] it owns.
+    /// The emblems `profile` has in the flask's two slots ([`EMBLEM_SLOT_TYPES`]) in its active
+    /// class, "" for none: those of [`PlayerProfile::emblems_in`] it owns.
     #[must_use]
     pub fn emblems(&self, profile: &PlayerProfile) -> [String; 2] {
+        self.emblems_for(profile, profile.active_class)
+    }
+
+    /// The emblems `profile` has in the flask's two slots in the class of wire number `class`
+    /// ([`PlayerBuilder::emblems`]).
+    #[must_use]
+    pub fn emblems_for(&self, profile: &PlayerProfile, class: i64) -> [String; 2] {
         EMBLEM_SLOT_TYPES.map(|slot_type| {
             let index = COLLECTION_KINDS
                 .iter()
                 .position(|k| k.slot_type == slot_type);
-            let item = index.and_then(|index| self.selected(Some(profile), index));
+            let item = index.and_then(|index| self.selected_for(Some(profile), index, class));
             item.map(|item| item.path.clone()).unwrap_or_default()
         })
     }
 
-    /// 0x22E of `profile`: its [`PlayerBuilder::emblems`] in each of the 18 classes' entries,
-    /// always two strings (`FUN_1406d9630` makes the array of 2), since trvd's players choose
-    /// their collectables for every class at once.
+    /// 0x22E of `profile`: each of the 18 classes' [`PlayerBuilder::emblems_for`] in its entry,
+    /// always two strings (`FUN_1406d9630` makes the array of 2).
     fn flask_user(&self, profile: &PlayerProfile) -> Result<Body, BuildError> {
-        let pair: Vec<Val> = self.emblems(profile).into_iter().map(Val::Str).collect();
-        let class = Val::Obj(Obj::new().with(0, Val::List(pair)));
+        let class = |class: usize| {
+            let pair: Vec<Val> = self
+                .emblems_for(profile, i64::try_from(class).unwrap_or(0))
+                .into_iter()
+                .map(Val::Str)
+                .collect();
+            Val::Obj(Obj::new().with(0, Val::List(pair)))
+        };
         let mut body = Body::new(FLASK_USER)?;
-        body.set(0, Val::List(vec![class; SELECTION_SLOTS]))?;
+        body.set(0, Val::List((0..SELECTION_SLOTS).map(class).collect()))?;
         Ok(body)
     }
 
@@ -1765,12 +1795,19 @@ impl PlayerBuilder {
                 .filter(|item| self.owns(profile, kind.kind, &item.path))
                 .map(|item| Val::Str(item.path.clone()))
                 .collect();
-            // The emblems' choice lives in 0x22E, f14.f1 empty (every own entry).
-            let chosen = (self.selected(Some(profile), index))
-                .filter(|_| kind.kind != EMBLEM_KIND)
-                .map(|item| item.path.clone())
-                .unwrap_or_default();
-            let selections = vec![Val::Str(chosen); SELECTION_SLOTS];
+            // The emblems' choice lives in 0x22E, f14.f1 empty (every own entry). A bar kind's
+            // choice is per class ([`PlayerBuilder::selected_for`]).
+            let chosen = |class: usize| {
+                let class = i64::try_from(class).unwrap_or(0);
+                let item = (kind.kind != EMBLEM_KIND)
+                    .then(|| self.selected_for(Some(profile), index, class));
+                Val::Str(
+                    item.flatten()
+                        .map(|item| item.path.clone())
+                        .unwrap_or_default(),
+                )
+            };
+            let selections = (0..SELECTION_SLOTS).map(chosen).collect();
             body.set(
                 kind.field,
                 Val::Obj(
@@ -6285,6 +6322,53 @@ mod tests {
         let ally = format!("collections/pet/{SYNTHETIC_MARK}_2");
         let chosen = all(profile([(ALLY_KIND, ally.clone())].into()));
         assert!(on_bar(&chosen).contains(&ally));
+    }
+
+    /// 0x1BC's per-class selections hold each class's own choice: one class's mount is not the
+    /// other's, a class without one takes the fallback, and the tome's choice is the account's one
+    /// for every class.
+    #[test]
+    fn collections_selections_are_per_class() {
+        let players = PlayerBuilder::synthetic();
+        let ids = OwnIds {
+            entity: 5,
+            embedded: Vec::new(),
+        };
+        let mount = |n: u32| format!("collections/mount/{SYNTHETIC_MARK}_{n}");
+        let tome = format!("collections/tome/{SYNTHETIC_MARK}_2");
+        let class_selected = BTreeMap::from([
+            (3, BTreeMap::from([(2, mount(2))])),
+            (9, BTreeMap::from([(2, mount(1))])),
+        ]);
+        let profile = owning_all(
+            PlayerProfile::new("Zq", 3, [0.0; 3])
+                .with_selected([(tables::collection_type::TOME, tome.clone())].into())
+                .with_class_selected(class_selected),
+        );
+        let own = players.own(&profile, &ids, 7).unwrap();
+        let entity = EntityView::parse(&own).unwrap();
+        let body = entity.component(0x1bc).unwrap().body();
+        let view = ComponentView::parse(0x1bc, body).unwrap();
+        let selections = |field: u64| match view.get(0, field) {
+            Some(Val::Obj(kind)) => match kind.get(0, 1) {
+                Some(Val::List(list)) => list.clone(),
+                other => panic!("{field}: {other:?}"),
+            },
+            other => panic!("{field}: {other:?}"),
+        };
+        let mounts = selections(2);
+        assert_eq!(mounts[3], Val::Str(mount(2)));
+        assert_eq!(mounts[9], Val::Str(mount(1)));
+        assert_eq!(
+            mounts[0],
+            Val::Str(mount(1)),
+            "a class without one takes the fallback"
+        );
+        assert_eq!(
+            selections(9),
+            vec![Val::Str(tome); 18],
+            "the tome for every class"
+        );
     }
 
     /// `profile` with its account's all-collections switch on, for a test whose subject is not
