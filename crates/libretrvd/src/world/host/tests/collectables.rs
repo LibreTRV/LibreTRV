@@ -77,9 +77,17 @@ fn chosen_collectable_is_stored() {
     f.host.equip(&mut f.store, SessionId(1), 2, &mount).unwrap();
     assert!(drain(&mut to_alice).is_empty());
     assert!(drain(&mut to_bob).is_empty());
-    // The store keeps it, and the profile carries it from then on.
+    // The store keeps it in the player's class, and the profile carries it from then on.
     let profile = f.host.player_profile(&mut f.store, SessionId(1)).unwrap();
-    assert_eq!(profile.selected.get(&2), Some(&mount));
+    let class = profile.active_class;
+    assert_eq!(
+        profile
+            .class_selected
+            .get(&class)
+            .and_then(|chosen| chosen.get(&2)),
+        Some(&mount)
+    );
+    assert_eq!(profile.selected_in(2, class), Some(&mount));
 }
 
 /// A collectable taken away empties its bar slot in place, under a fresh id, and is stored, in a
@@ -337,4 +345,174 @@ fn migration_18_keeps_rewards() {
     f.host.set_admins([alice]);
     f.host.settle_collections(&mut f.store);
     assert!(!collected(&mut f, alice).all);
+}
+
+/// Each class keeps its own bar collectables: what one class chooses another keeps not, a class
+/// switch shows the class's own bar and ally, and the tome stays the account's one choice.
+#[test]
+fn collectable_choice_is_per_class() {
+    use crate::world::content::{ALLY_KIND, PlayerBuilder, SYNTHETIC_MARK};
+    use libretrv_content::tables::{Equip, ItemCatalog, ItemDef};
+
+    let pet = |n: u32| format!("collections/pet/{SYNTHETIC_MARK}_{n}");
+    let npc = |n: u32| format!("collections/pet/{SYNTHETIC_MARK}_{n}_npc");
+    let ally = |n: u32| ItemDef {
+        category: "Collections".into(),
+        equip: Some(Equip {
+            slot_type: 11,
+            modifiers: Vec::new(),
+            power_rank_key: 0,
+            class: -1,
+        }),
+        ally_npc: Some(npc(n)),
+        ..ItemDef::new(&pet(n))
+    };
+    let items = ItemCatalog::from_items(vec![ally(1), ally(2)]);
+    let content = Arc::unwrap_or_clone(tables::placeholder()).with_items(items);
+    let entry = Arc::new(HubEntry::synthetic_with(PlayerBuilder::synthetic(), None).unwrap());
+    let mut f = Fixture::start_with_content(None, entry, None, FIRST_ID, Arc::new(content));
+    let (alice, bob) = (f.account("Alice"), f.account("Bob"));
+    f.own_all(alice);
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    let (mut to_bob, _) = f.join(2, bob, 42);
+    drain(&mut to_alice);
+    drain(&mut to_bob);
+    let session = SessionId(1);
+    let mount = |n: u32| format!("collections/mount/{SYNTHETIC_MARK}_{n}");
+    let wings = |n: u32| format!("collections/wings/{SYNTHETIC_MARK}_{n}");
+    let tome = |n: u32| format!("collections/tome/{SYNTHETIC_MARK}_{n}");
+    let class_a = f
+        .host
+        .player_profile(&mut f.store, session)
+        .unwrap()
+        .active_class;
+    let class_b = 6;
+    assert_ne!(class_a, class_b, "another class");
+
+    // Class A: mount 2, pet 2, wings 2 and the tome 2.
+    for (kind, key) in [
+        (2, mount(2)),
+        (ALLY_KIND, pet(2)),
+        (7, wings(2)),
+        (8, tome(2)),
+    ] {
+        f.host.equip(&mut f.store, session, kind, &key).unwrap();
+    }
+    drain(&mut to_alice);
+    drain(&mut to_bob);
+    // Class B: mount 1, pet 1 and wings 1, and no tome of its own.
+    f.host.switch_class(&mut f.store, session, class_b).unwrap();
+    for (kind, key) in [(2, mount(1)), (ALLY_KIND, pet(1)), (7, wings(1))] {
+        f.host.equip(&mut f.store, session, kind, &key).unwrap();
+    }
+    drain(&mut to_alice);
+    drain(&mut to_bob);
+
+    let on_bar = |f: &mut Fixture| -> (i64, Vec<String>) {
+        let profile = f.host.player_profile(&mut f.store, session).unwrap();
+        let players = f.host.entry.players();
+        let bar = players
+            .chosen_on_bar(&profile)
+            .into_iter()
+            .map(|(path, _)| path.to_owned())
+            .collect();
+        (profile.active_class, bar)
+    };
+    let (active, bar) = on_bar(&mut f);
+    assert_eq!(active, class_b);
+    for key in [mount(1), pet(1), wings(1), tome(2)] {
+        assert!(bar.contains(&key), "{key} on class B's bar: {bar:?}");
+    }
+    assert!(
+        !bar.contains(&mount(2)) && !bar.contains(&pet(2)),
+        "{bar:?}"
+    );
+    // Class A kept its own, and the tome is the account's one choice for both classes.
+    let profile = f.host.player_profile(&mut f.store, session).unwrap();
+    let chosen = |kind: i64, class: i64| profile.selected_in(kind, class).cloned();
+    assert_eq!(chosen(2, class_a), Some(mount(2)));
+    assert_eq!(chosen(ALLY_KIND, class_a), Some(pet(2)));
+    assert_eq!(chosen(7, class_a), Some(wings(2)));
+    assert_eq!(chosen(8, class_a), Some(tome(2)));
+    assert_eq!(chosen(8, class_b), Some(tome(2)));
+
+    // Back in class A: its bar and its ally come back.
+    f.host.switch_class(&mut f.store, session, class_a).unwrap();
+    let (active, bar) = on_bar(&mut f);
+    assert_eq!(active, class_a);
+    for key in [mount(2), pet(2), wings(2), tome(2)] {
+        assert!(bar.contains(&key), "{key} on class A's bar: {bar:?}");
+    }
+    assert!(!bar.contains(&mount(1)), "{bar:?}");
+    let spawned: Vec<String> = drain(&mut to_bob)
+        .iter()
+        .filter(|m| m.type_id == wire::WorldSpawnEntity::TYPE_ID)
+        .filter_map(|m| m.field(2)?.value.as_bytes().map(|path| path.to_vec()))
+        .map(|path| String::from_utf8_lossy(&path).into_owned())
+        .collect();
+    assert!(spawned.contains(&npc(2)), "{spawned:?}");
+    assert!(!spawned.contains(&npc(1)), "{spawned:?}");
+}
+
+/// The per-class choices are kept by class in the store, over a rejoin, and an older save's
+/// account-wide `collections` still picks the bar of every class.
+#[test]
+fn per_class_choices_persist_and_fall_back() {
+    use super::super::COLLECTIONS_KEY;
+    use super::super::collections::CLASS_COLLECTIONS_KEY;
+    use crate::world::content::SYNTHETIC_MARK;
+
+    let mut f = Fixture::new();
+    let (alice, bob) = (f.account("Alice"), f.account("Bob"));
+    f.own_all(alice);
+    f.own_all(bob);
+    let mount = |n: u32| format!("collections/mount/{SYNTHETIC_MARK}_{n}");
+    // Bob's save is the older one: the account-wide `collections` alone.
+    let old: BTreeMap<String, String> = [("2".to_owned(), mount(1))].into();
+    f.host
+        .store_extra(&mut f.store, bob, COLLECTIONS_KEY, &old)
+        .unwrap();
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    let (mut to_bob, _) = f.join(2, bob, 42);
+    drain(&mut to_alice);
+    drain(&mut to_bob);
+    let session = SessionId(1);
+    let class_a = f
+        .host
+        .player_profile(&mut f.store, session)
+        .unwrap()
+        .active_class;
+    let class_b = 6;
+    assert_ne!(class_a, class_b);
+    // Alice chooses mount 2 in class A and mount 1 in class B.
+    f.host.equip(&mut f.store, session, 2, &mount(2)).unwrap();
+    f.host.switch_class(&mut f.store, session, class_b).unwrap();
+    f.host.equip(&mut f.store, session, 2, &mount(1)).unwrap();
+    // The store keeps them by class, not in the account-wide `collections`.
+    let kept: BTreeMap<i64, BTreeMap<i64, String>> =
+        f.host
+            .stored_extra(&mut f.store, alice, CLASS_COLLECTIONS_KEY);
+    assert_eq!(kept[&class_a][&2], mount(2));
+    assert_eq!(kept[&class_b][&2], mount(1));
+    let account: BTreeMap<String, String> =
+        f.host.stored_extra(&mut f.store, alice, COLLECTIONS_KEY);
+    assert!(account.is_empty(), "{account:?}");
+    // A rejoin finds each class's own, its active class B's on its bar.
+    f.host.leave(&mut f.store, session);
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    drain(&mut to_alice);
+    let profile = f.host.player_profile(&mut f.store, session).unwrap();
+    assert_eq!(profile.active_class, class_b);
+    assert_eq!(profile.class_selected[&class_a][&2], mount(2));
+    assert_eq!(profile.class_selected[&class_b][&2], mount(1));
+    assert_eq!(profile.selected_in(2, class_b), Some(&mount(1)));
+    // Bob's older save has no per-class choices: the account-wide one stands for every class.
+    let profile = f.host.player_profile(&mut f.store, SessionId(2)).unwrap();
+    assert!(
+        profile.class_selected.is_empty(),
+        "{:?}",
+        profile.class_selected
+    );
+    assert_eq!(profile.selected_in(2, class_a), Some(&mount(1)));
+    assert_eq!(profile.selected_in(2, class_b), Some(&mount(1)));
 }

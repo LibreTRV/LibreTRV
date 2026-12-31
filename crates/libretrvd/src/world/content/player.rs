@@ -53,11 +53,19 @@ pub struct PlayerProfile {
     /// The collectable it chose of each collection kind (`KCollectionType` to key,
     /// [`super::COLLECTION_KINDS`]); a kind without one takes the builder's first.
     pub selected: BTreeMap<i64, String>,
+    /// The collectable it chose of each collection kind in each class, class wire number to kind
+    /// to key: the class's own choice, on top of [`PlayerProfile::selected`]'s account-wide one
+    /// ([`PlayerProfile::selected_in`]).
+    pub class_selected: BTreeMap<i64, BTreeMap<i64, String>>,
     /// The collectables it starred, by kind and position: each kind object's f2 in 0x1BC.
     pub favorites: Favorites,
     /// The emblems it put in the flask's two slots, slot types 30 and 31 (0x22E's `Equip`,
     /// [`super::EMBLEM_SLOT_TYPES`]), "" for none; the builder shows those it owns.
     pub emblems: [String; 2],
+    /// The emblems it put in the flask's two slots in each class, class wire number to the pair:
+    /// the class's own, on top of [`PlayerProfile::emblems`]'s account-wide one
+    /// ([`PlayerProfile::emblems_in`]).
+    pub class_emblems: BTreeMap<i64, [String; 2]>,
     /// What it holds, as libretrv-world keeps it (`libretrv_world::Registry::inventory`): its containers
     /// with their items and its quick slots.
     pub inventory: Inventory,
@@ -437,8 +445,10 @@ impl PlayerProfile {
             progress: BTreeMap::new(),
             subclasses: BTreeMap::new(),
             selected: BTreeMap::new(),
+            class_selected: BTreeMap::new(),
             favorites: Favorites::default(),
             emblems: Default::default(),
+            class_emblems: BTreeMap::new(),
             inventory: Inventory::new(),
             stats: None,
             explorer: None,
@@ -504,6 +514,14 @@ impl PlayerProfile {
     #[must_use]
     pub fn with_emblems(mut self, emblems: [String; 2]) -> Self {
         self.emblems = emblems;
+        self
+    }
+
+    /// This profile with the emblems `emblems` in its flask in each class (see
+    /// [`PlayerProfile::class_emblems`]).
+    #[must_use]
+    pub fn with_class_emblems(mut self, emblems: BTreeMap<i64, [String; 2]>) -> Self {
+        self.class_emblems = emblems;
         self
     }
 
@@ -938,6 +956,14 @@ impl PlayerProfile {
         self
     }
 
+    /// This profile with the collectables it chose in each class (see
+    /// [`PlayerProfile::class_selected`]).
+    #[must_use]
+    pub fn with_class_selected(mut self, selected: BTreeMap<i64, BTreeMap<i64, String>>) -> Self {
+        self.class_selected = selected;
+        self
+    }
+
     /// This profile with the collectables it starred.
     #[must_use]
     pub fn with_favorites(mut self, favorites: Favorites) -> Self {
@@ -964,6 +990,24 @@ impl PlayerProfile {
     pub fn with_subclasses(mut self, subclasses: BTreeMap<i64, i64>) -> Self {
         self.subclasses = subclasses;
         self
+    }
+
+    /// The key it chose of collection kind `kind` in the class of wire number `class`: the
+    /// class's own choice, else its account-wide one ([`PlayerProfile::selected`]); `None` when it
+    /// chose neither.
+    #[must_use]
+    pub fn selected_in(&self, kind: i64, class: i64) -> Option<&String> {
+        self.class_selected
+            .get(&class)
+            .and_then(|chosen| chosen.get(&kind))
+            .or_else(|| self.selected.get(&kind))
+    }
+
+    /// The emblems in the flask's two slots in the class of wire number `class`: the class's own
+    /// pair, else the account-wide one ([`PlayerProfile::emblems`]).
+    #[must_use]
+    pub fn emblems_in(&self, class: i64) -> &[String; 2] {
+        self.class_emblems.get(&class).unwrap_or(&self.emblems)
     }
 
     /// The subclass of the class of wire number `class`, -1 for none, as 0x14 f8 and
@@ -1033,10 +1077,26 @@ impl fmt::Debug for PlayerProfile {
             .field("progress", &self.progress.len())
             .field("subclasses", &self.subclasses)
             .field("selected", &self.selected.len())
+            .field(
+                "class_selected",
+                &self
+                    .class_selected
+                    .values()
+                    .map(BTreeMap::len)
+                    .sum::<usize>(),
+            )
             .field("favorites", &self.favorites.0.len())
             .field(
                 "emblems",
                 &self.emblems.iter().filter(|e| !e.is_empty()).count(),
+            )
+            .field(
+                "class_emblems",
+                &self
+                    .class_emblems
+                    .values()
+                    .map(|pair| pair.iter().filter(|e| !e.is_empty()).count())
+                    .sum::<usize>(),
             )
             .field(
                 "styles",

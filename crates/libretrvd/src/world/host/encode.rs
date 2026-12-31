@@ -1941,9 +1941,19 @@ impl WorldHost {
                     .map(|member| member.selected.clone())
                     .unwrap_or_default(),
             )
+            .with_class_selected(
+                member
+                    .map(|member| member.class_selected.clone())
+                    .unwrap_or_default(),
+            )
             .with_emblems(
                 member
                     .map(|member| member.emblems.clone())
+                    .unwrap_or_default(),
+            )
+            .with_class_emblems(
+                member
+                    .map(|member| member.class_emblems.clone())
                     .unwrap_or_default(),
             )
             .with_collected(

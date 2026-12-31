@@ -1099,12 +1099,20 @@ struct Member {
     /// They are read at the join and stored with each choice, so the player's own entity and the
     /// others' view of it hold the same ones.
     selected: BTreeMap<i64, String>,
+    /// The collectables the player chose in each class, class wire number to kind to key, as the
+    /// store keeps them ([`collections::CLASS_COLLECTIONS_KEY`]): a class's choice stands over
+    /// [`Member::selected`], the account-wide one.
+    class_selected: BTreeMap<i64, BTreeMap<i64, String>>,
     /// The collectables the player starred, as the store keeps them
     /// ([`collections::FAVORITES_KEY`]). Read at the join and stored with each star.
     favorites: crate::world::content::Favorites,
     /// The emblems in the flask's two slots, as the store keeps them ([`flask::FLASK_KEY`]). Read
     /// at the join and stored with each placement.
     emblems: [String; 2],
+    /// The emblems in the flask's two slots of each class, class wire number to the pair, as the
+    /// store keeps them ([`flask::CLASS_EMBLEMS_KEY`]): a class's pair stands over
+    /// [`Member::emblems`], the account-wide one.
+    class_emblems: BTreeMap<i64, [String; 2]>,
     /// The styles put over the player's gear, as the store keeps them ([`STYLES_KEY`]).
     styles: Styles,
     /// The looks put on the player's ally, by class, as the store keeps them
@@ -1276,6 +1284,15 @@ impl Member {
             Track::Geode => self.geode_mastery,
             Track::Pvp => self.battle_mastery,
         }
+    }
+
+    /// The emblems in its flask's two slots in the class of wire number `class`: the class's own
+    /// pair, else the account-wide one ([`Member::emblems`]).
+    fn emblems_in(&self, class: i64) -> [String; 2] {
+        self.class_emblems
+            .get(&class)
+            .cloned()
+            .unwrap_or_else(|| self.emblems.clone())
     }
 
     /// Returns the player's mastery of `track` for changing.
@@ -2425,9 +2442,14 @@ impl WorldHost {
         // column.
         let collected = self.stored_collected(store, join.account);
         let emblems = self.stored_emblems(store, join.account);
-        let owning = PlayerProfile::new(String::new(), 0, [0.0; 3])
+        let class_emblems = self.stored_class_emblems(store, join.account);
+        // The class its join picks, whose own collectables stand on its bar.
+        let class = self.stored_wire_class(store, join.account).unwrap_or(0);
+        let owning = PlayerProfile::new(String::new(), class, [0.0; 3])
             .with_selected(self.stored_selections(store, join.account))
+            .with_class_selected(self.stored_class_selections(store, join.account))
             .with_emblems(emblems.clone())
+            .with_class_emblems(class_emblems.clone())
             .with_collected(collected.clone());
         let seed = PlayerSeed::new(join.account)
             .with_entity(join.entity)
@@ -2482,6 +2504,7 @@ impl WorldHost {
             .with_club_fixtures(club_buffs.clone())
             .with_crafting(self.stored_crafting(store, join.account));
         let selected = self.stored_selections(store, join.account);
+        let class_selected = self.stored_class_selections(store, join.account);
         let favorites = self.stored_extra(store, join.account, collections::FAVORITES_KEY);
         let styles: Styles = self.stored_extra(store, join.account, STYLES_KEY);
         let ally_looks = self.stored_extra(store, join.account, collections::ALLY_LOOKS_KEY);
@@ -2570,8 +2593,10 @@ impl WorldHost {
                 shown_name: join.shown_name,
                 swing: None,
                 selected,
+                class_selected,
                 favorites,
                 emblems,
+                class_emblems,
                 styles,
                 ally_looks,
                 recent,
@@ -2845,6 +2870,11 @@ impl WorldHost {
                         .map(|member| member.selected.clone())
                         .unwrap_or_default(),
                 )
+                .with_class_selected(
+                    member
+                        .map(|member| member.class_selected.clone())
+                        .unwrap_or_default(),
+                )
                 .with_favorites(
                     member
                         .map(|member| member.favorites.clone())
@@ -2853,6 +2883,11 @@ impl WorldHost {
                 .with_emblems(
                     member
                         .map(|member| member.emblems.clone())
+                        .unwrap_or_default(),
+                )
+                .with_class_emblems(
+                    member
+                        .map(|member| member.class_emblems.clone())
                         .unwrap_or_default(),
                 )
                 .with_collected(
@@ -4697,7 +4732,9 @@ impl WorldHost {
         let choices = self.members.get(&session).map(|member| {
             PlayerProfile::new(String::new(), class, [0.0; 3])
                 .with_selected(member.selected.clone())
+                .with_class_selected(member.class_selected.clone())
                 .with_emblems(member.emblems.clone())
+                .with_class_emblems(member.class_emblems.clone())
                 .with_collected(member.collected.clone())
                 .with_subclasses(self.wire_subclasses(session))
         });
@@ -5089,6 +5126,24 @@ impl WorldHost {
             .into_iter()
             .filter_map(|(class, progress)| Some((self.classes.wire(class)?, progress)))
             .collect()
+    }
+
+    /// The wire number of `account`'s active class as its next join picks it: the stored one the
+    /// content holds, else the content's default class (`libretrv_world::Registry`); `None` when
+    /// the classes have no wire numbers.
+    fn stored_wire_class(&self, store: &mut Store, account: AccountId) -> Option<i64> {
+        let classes = &self.registry.content().classes;
+        let stored = store.profile().active_class(account).ok().flatten();
+        let class = stored
+            .map(ClassId)
+            .filter(|class| classes.contains(*class))
+            .or_else(|| classes.default_class());
+        self.classes.wire(class?)
+    }
+
+    /// The wire number of `session`'s player's active class; `None` when it is in no world.
+    pub(crate) fn wire_class(&self, session: SessionId) -> Option<i64> {
+        self.classes.wire(self.active_class(session)?)
     }
 
     /// The level of `session`'s player's active class, as the builder lays out its abilities; the
@@ -6519,7 +6574,13 @@ impl WorldHost {
         {
             return Err(EquipRefusal::Unknown);
         }
-        if member.selected.get(&kind).map(String::as_str) == Some(key) {
+        let class = self.wire_class(session).ok_or(EquipRefusal::NotInWorld)?;
+        let chosen = member
+            .class_selected
+            .get(&class)
+            .and_then(|chosen| chosen.get(&kind))
+            .or_else(|| member.selected.get(&kind));
+        if chosen.map(String::as_str) == Some(key) {
             return Ok(());
         }
         self.choose(store, session, kind, key)?;
@@ -6574,16 +6635,42 @@ impl WorldHost {
     ) -> Result<(), EquipRefusal> {
         let member = self.members.get(&session).ok_or(EquipRefusal::NotInWorld)?;
         let (account, entity) = (member.account, member.entity);
-        let mut chosen: BTreeMap<String, String> =
-            self.stored_extra(store, account, COLLECTIONS_KEY);
-        chosen.insert(kind.to_string(), key.to_owned());
-        self.store_extra(store, account, COLLECTIONS_KEY, &chosen)?;
+        // The tome is the account's one choice for every class; the other kinds are the class's
+        // own (`collections::CLASS_COLLECTIONS_KEY`).
+        let class = match kind {
+            collection_type::TOME => None,
+            _ => Some(self.wire_class(session).ok_or(EquipRefusal::NotInWorld)?),
+        };
+        match class {
+            None => {
+                let mut chosen: BTreeMap<String, String> =
+                    self.stored_extra(store, account, COLLECTIONS_KEY);
+                chosen.insert(kind.to_string(), key.to_owned());
+                self.store_extra(store, account, COLLECTIONS_KEY, &chosen)?;
+            }
+            Some(class) => {
+                let mut chosen: BTreeMap<i64, BTreeMap<i64, String>> =
+                    self.stored_extra(store, account, collections::CLASS_COLLECTIONS_KEY);
+                chosen
+                    .entry(class)
+                    .or_default()
+                    .insert(kind, key.to_owned());
+                self.store_extra(store, account, collections::CLASS_COLLECTIONS_KEY, &chosen)?;
+            }
+        }
         let before = self
             .player_profile(store, session)
             .ok_or(EquipRefusal::NotInWorld)?;
         let before_ids = self.own_ids(entity);
         if let Some(member) = self.members.get_mut(&session) {
-            member.selected.insert(kind, key.to_owned());
+            match class {
+                None => member.selected.insert(kind, key.to_owned()),
+                Some(class) => member
+                    .class_selected
+                    .entry(class)
+                    .or_default()
+                    .insert(kind, key.to_owned()),
+            };
         }
         if !key.is_empty() {
             self.recently_equipped(store, session, (kind, key));
@@ -7330,6 +7417,17 @@ impl WorldHost {
             .iter()
             .filter_map(|(kind, key)| Some((kind.parse().ok()?, key.as_str()?.to_owned())))
             .collect()
+    }
+
+    /// The collectables `account` chose in each class, class wire number to kind to key, as the
+    /// store keeps them (`profile_meta`'s `extra`, [`collections::CLASS_COLLECTIONS_KEY`]); none
+    /// when it chose none or the store cannot be read.
+    fn stored_class_selections(
+        &self,
+        store: &mut Store,
+        account: AccountId,
+    ) -> BTreeMap<i64, BTreeMap<i64, String>> {
+        self.stored_extra(store, account, collections::CLASS_COLLECTIONS_KEY)
     }
 
     /// `session`'s player held its revive's channel whole on the tombstone `target`

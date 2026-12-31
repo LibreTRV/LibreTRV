@@ -144,8 +144,8 @@ fn drink(f: &mut Fixture, session: u64, counter: i64, at: Instant) {
 }
 
 /// Q drinks the chosen flask, quick presses each drink, the count is kept over a rejoin and a
-/// station fills it; another vial's choice greys Q for its 5 s, and so does a class switch
-/// ([`flask_fixture`]).
+/// station fills it; another vial's choice greys Q for its 5 s, and a class switch puts the class's
+/// own vial on the bar ([`flask_fixture`]).
 #[test]
 fn flask_drinks_and_refills() {
     use libretrv_content::tables::ITEM_CHARGES_COMPONENT;
@@ -228,7 +228,7 @@ fn flask_drinks_and_refills() {
     assert!(!cancelled(&told));
 
     // Another vial greys Q for its own 5 s, the 0x322 it wears; so does a class switch, with the
-    // switch's empty strings.
+    // switch's empty strings, the class switched to showing its own flask (its default).
     let started = |messages: &[RawMessage]| {
         let patch = |body: Vec<u8>| {
             ComponentView::parse_delta(0x112, &body)
@@ -256,12 +256,14 @@ fn flask_drinks_and_refills() {
     let sound = "$SFX_COOLDOWN".to_owned();
     assert_eq!(
         started(&drain(&mut to_alice)),
-        [(BALANCED.to_owned(), five.clone(), sound)]
+        [(BALANCED.to_owned(), five.clone(), sound.clone())]
     );
+    // The class switched to has no flask of its own chosen: its default vial takes slot 7, its
+    // own 5 s starting as it is put on.
     f.host.switch_class(&mut f.store, SessionId(1), 6).unwrap();
     let told = started(&drain(&mut to_alice));
     assert!(
-        told.contains(&(BALANCED.to_owned(), five, String::new())),
+        told.contains(&(VIAL_BASIC.to_owned(), five, sound)),
         "{told:?}"
     );
 }
@@ -489,11 +491,27 @@ fn flask_emblem_kept_and_shown() {
     drain(&mut to_alice);
     drain(&mut to_bob);
     let alice_session = SessionId(1);
+    // The class the player is in: the one its own pair stands in 0x22E, the others falling back
+    // to the account-wide pair, which is empty.
+    let player_class = usize::try_from(
+        f.host
+            .player_profile(&mut f.store, alice_session)
+            .unwrap()
+            .active_class,
+    )
+    .unwrap();
     let flask_user = |pair: [&str; 2]| {
         let pair = Val::List(pair.map(|key| Val::Str(key.into())).to_vec());
         let mut body = Body::new(FLASK_USER).unwrap();
-        body.set(0, Val::List(vec![Val::Obj(Obj::new().with(0, pair)); 18]))
-            .unwrap();
+        let classes = (0..18).map(|class| {
+            let held = if class == player_class {
+                pair.clone()
+            } else {
+                Val::List(vec![Val::Str(String::new()); 2])
+            };
+            Val::Obj(Obj::new().with(0, held))
+        });
+        body.set(0, Val::List(classes.collect())).unwrap();
         body.encode()
     };
     let entries = |body: &[u8], wire| {
@@ -602,9 +620,11 @@ fn flask_emblem_kept_and_shown() {
     assert!(entries(&bound[0], 0x84).contains(&unbound));
     assert_eq!(flask_effect(&f, "FlaskEffect2"), 0.0);
 
-    // The store kept the charges beside the pair, and a rejoin finds both.
+    // The store kept the charges beside the account-wide pair, which the class's own pair leaves
+    // empty, and a rejoin finds both.
     let stored: Kept = f.host.stored_extra(&mut f.store, alice, FLASK_KEY);
     assert_eq!(stored.charges, Some(5));
+    assert_eq!(stored.emblems, [String::new(), String::new()]);
     f.host.leave(&mut f.store, alice_session);
     let (mut to_alice, _) = f.join(1, alice, 41);
     let profile = f.host.player_profile(&mut f.store, alice_session).unwrap();
@@ -650,4 +670,77 @@ fn flask_emblem_kept_and_shown() {
         .unwrap();
     let told = q(&mut f, &mut to_alice, 2, t0 + Duration::from_secs(12));
     assert_eq!(told, [spend(5.0)]);
+}
+
+/// The emblems are each class's own: a class's pair is not another's, a class switch gives the
+/// class its own pair, and a rejoin keeps both.
+#[test]
+fn emblems_are_per_class() {
+    use super::super::flask::{CLASS_EMBLEMS_KEY, FLASK_KEY, Kept};
+    use crate::world::content::SYNTHETIC_MARK;
+
+    let mut f = Fixture::new();
+    let alice = f.account("Alice");
+    f.own_all(alice);
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    drain(&mut to_alice);
+    let session = SessionId(1);
+    let emblem = |n: u32| format!("collections/flask/{SYNTHETIC_MARK}_effect_{n}");
+    let shown = |f: &mut Fixture| {
+        let profile = f.host.player_profile(&mut f.store, session).unwrap();
+        (f.host.entry.players()).emblems(&profile)
+    };
+    let class_a = f
+        .host
+        .player_profile(&mut f.store, session)
+        .unwrap()
+        .active_class;
+    let class_b = 6;
+    assert_ne!(class_a, class_b, "another class");
+
+    // Class A puts emblem 1 in slot 0.
+    f.host
+        .place_emblem(&mut f.store, session, 0, Some(&emblem(1)))
+        .unwrap();
+    assert_eq!(shown(&mut f), [emblem(1), String::new()]);
+    // Class B has none of class A's: it puts emblem 2 in slot 1.
+    f.host.switch_class(&mut f.store, session, class_b).unwrap();
+    assert_eq!(shown(&mut f), [String::new(), String::new()]);
+    f.host
+        .place_emblem(&mut f.store, session, 1, Some(&emblem(2)))
+        .unwrap();
+    assert_eq!(shown(&mut f), [String::new(), emblem(2)]);
+    // Class A's pair is as it was.
+    f.host.switch_class(&mut f.store, session, class_a).unwrap();
+    assert_eq!(shown(&mut f), [emblem(1), String::new()]);
+    // The store keeps each class's pair, the account-wide flask's pair empty.
+    let kept: BTreeMap<i64, [String; 2]> =
+        f.host.stored_extra(&mut f.store, alice, CLASS_EMBLEMS_KEY);
+    assert_eq!(kept[&class_a], [emblem(1), String::new()]);
+    assert_eq!(kept[&class_b], [String::new(), emblem(2)]);
+    let stored: Kept = f.host.stored_extra(&mut f.store, alice, FLASK_KEY);
+    assert_eq!(stored.emblems, [String::new(), String::new()]);
+    // A rejoin finds both classes' pairs.
+    f.host.leave(&mut f.store, session);
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    drain(&mut to_alice);
+    assert_eq!(shown(&mut f), [emblem(1), String::new()]);
+    f.host.switch_class(&mut f.store, session, class_b).unwrap();
+    assert_eq!(shown(&mut f), [String::new(), emblem(2)]);
+    // An older save's account-wide pair stands for a class without one of its own.
+    let carol = f.account("Carol");
+    f.own_all(carol);
+    let old = Kept {
+        charges: None,
+        emblems: [emblem(1), String::new()],
+    };
+    f.host
+        .store_extra(&mut f.store, carol, FLASK_KEY, &old)
+        .unwrap();
+    let (mut to_carol, _) = f.join(2, carol, 43);
+    drain(&mut to_carol);
+    let profile = f.host.player_profile(&mut f.store, SessionId(2)).unwrap();
+    let players = f.host.entry.players();
+    assert_eq!(players.emblems(&profile), [emblem(1), String::new()]);
+    assert_eq!(profile.emblems_in(class_b), &[emblem(1), String::new()]);
 }

@@ -3,6 +3,8 @@
 //! a change of world. The count its bar slot shows goes with each change of its pool
 //! (`WorldHost::route`).
 
+use std::collections::BTreeMap;
+
 use libretrv_store::{AccountId, Store};
 use libretrv_world::EntityId;
 use serde::{Deserialize, Serialize};
@@ -13,6 +15,11 @@ use crate::world::content::EMBLEM_KIND;
 
 /// The key of `profile_meta`'s `extra` under which trvd keeps a player's flask ([`Kept`]).
 pub(crate) const FLASK_KEY: &str = "flask";
+
+/// The key of `profile_meta`'s `extra` under which trvd keeps the emblems of a player's flask in
+/// each class: an object from the class wire number (as text) to its pair of keys. A class's
+/// pair stands over [`Kept::emblems`], the account-wide one.
+pub(crate) const CLASS_EMBLEMS_KEY: &str = "class_emblems";
 
 /// What trvd keeps of a player's flask ([`FLASK_KEY`]), one value for every class as the pool
 /// is (fuel type 3 is kept at a class switch). Each write keeps the field it does not
@@ -58,6 +65,17 @@ impl WorldHost {
         self.stored_extra::<Kept>(store, account, FLASK_KEY).emblems
     }
 
+    /// The emblems `account` put in its flask in each class, class wire number to the pair, as
+    /// the store keeps them ([`CLASS_EMBLEMS_KEY`]); none when it placed none or the store cannot
+    /// be read.
+    pub(super) fn stored_class_emblems(
+        &self,
+        store: &mut Store,
+        account: AccountId,
+    ) -> BTreeMap<i64, [String; 2]> {
+        self.stored_extra(store, account, CLASS_EMBLEMS_KEY)
+    }
+
     /// `session`'s player put the emblem `key` into the flask's slot `index`, or with `None` took
     /// out what that slot holds (0x22E's `Equip (key, index)` and `Unequip (index)`).
     pub(crate) fn place_emblem(
@@ -71,22 +89,26 @@ impl WorldHost {
         let Some(slot) = usize::try_from(index).ok().filter(|slot| *slot < 2) else {
             return Err(EquipRefusal::Unknown);
         };
+        let class = self.wire_class(session).ok_or(EquipRefusal::NotInWorld)?;
         let players = self.entry.players();
+        let current = member.emblems_in(class);
         if let Some(key) = key
             && (!self.entry.is_collectable(EMBLEM_KIND, key)
                 || !players.owns_of(&member.collected, EMBLEM_KIND, key)
-                || member.emblems[1 - slot] == key)
+                || current[1 - slot] == key)
         {
             return Err(EquipRefusal::Unknown);
         }
         let key = key.unwrap_or_default();
-        if member.emblems[slot] == key {
+        if current[slot] == key {
             return Ok(());
         }
-        let (account, mut emblems) = (member.account, member.emblems.clone());
+        let (account, mut emblems) = (member.account, current);
         emblems[slot] = key.to_owned();
-        self.keep_emblems(store, account, &emblems)?;
-        self.put_emblems(store, session, emblems);
+        let mut by_class = member.class_emblems.clone();
+        by_class.insert(class, emblems.clone());
+        self.store_extra(store, account, CLASS_EMBLEMS_KEY, &by_class)?;
+        self.put_emblems(store, session, class, emblems);
         // An emblem put in binds the flask's slot type (`golden_thread`).
         if !key.is_empty() {
             let slot_type = crate::world::content::EMBLEM_SLOT_TYPES[slot];
@@ -108,13 +130,15 @@ impl WorldHost {
         on: bool,
     ) -> Result<(), EquipRefusal> {
         let member = self.members.get(&session).ok_or(EquipRefusal::NotInWorld)?;
+        let class = self.wire_class(session).ok_or(EquipRefusal::NotInWorld)?;
         let players = self.entry.players();
         let owned = |held: &str| players.owns_of(&member.collected, EMBLEM_KIND, held);
+        let current = member.emblems_in(class);
         let (index, key) = if on {
-            let empty = member.emblems.iter().position(|held| !owned(held));
+            let empty = current.iter().position(|held| !owned(held));
             (empty.unwrap_or(0), Some(key))
         } else {
-            match member.emblems.iter().position(|held| held == key) {
+            match current.iter().position(|held| held == key) {
                 Some(index) => (index, None),
                 None => return Ok(()),
             }
@@ -135,16 +159,36 @@ impl WorldHost {
             return false;
         };
         let players = self.entry.players();
-        let mut emblems = member.emblems.clone();
         let owned = |held: &str| players.owns_of(&member.collected, EMBLEM_KIND, held);
         let account = member.account;
-        if !fill_emblems(&mut emblems, new, owned)
-            || self.keep_emblems(store, account, &emblems).is_err()
-        {
+        // A class with its own pair fills that; one without fills the account-wide pair.
+        let class = self
+            .wire_class(session)
+            .filter(|class| member.class_emblems.contains_key(class));
+        let mut emblems = match class {
+            Some(class) => member.emblems_in(class),
+            None => member.emblems.clone(),
+        };
+        if !fill_emblems(&mut emblems, new, owned) {
+            return false;
+        }
+        let mut by_class = member.class_emblems.clone();
+        let kept = match class {
+            Some(class) => {
+                by_class.insert(class, emblems.clone());
+                self.store_extra(store, account, CLASS_EMBLEMS_KEY, &by_class)
+                    .is_ok()
+            }
+            None => self.keep_emblems(store, account, &emblems).is_ok(),
+        };
+        if !kept {
             return false;
         }
         if let Some(member) = self.members.get_mut(&session) {
-            member.emblems = emblems;
+            match class {
+                Some(_) => member.class_emblems = by_class,
+                None => member.emblems = emblems,
+            }
         }
         true
     }
@@ -188,7 +232,13 @@ impl WorldHost {
     /// `session`'s player's flask holds `emblems` now: its own entity and the others' view of it
     /// change in place ([`WorldHost::send_changes`]), each slot whose emblem changed under a fresh
     /// id, then its stats ([`WorldHost::regrant`]) and what it wears ([`WorldHost::rewear`]).
-    fn put_emblems(&mut self, store: &mut Store, session: SessionId, emblems: [String; 2]) {
+    fn put_emblems(
+        &mut self,
+        store: &mut Store,
+        session: SessionId,
+        class: i64,
+        emblems: [String; 2],
+    ) {
         let Some(entity) = self.members.get(&session).map(|member| member.entity) else {
             return;
         };
@@ -197,7 +247,7 @@ impl WorldHost {
         };
         let before_ids = self.own_ids(entity);
         if let Some(member) = self.members.get_mut(&session) {
-            member.emblems = emblems;
+            member.class_emblems.insert(class, emblems);
         }
         let Some(after) = self.player_profile(store, session) else {
             return;
