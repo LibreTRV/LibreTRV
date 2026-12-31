@@ -308,7 +308,7 @@ impl BlockAttacks {
     }
 
     /// The attacks of every ability prefab of `prefabs` (those under [`ABILITY_PREFABS`]). That is
-    /// its own melee or projectile attack, else the attack of the projectile its shooter names.
+    /// its own attack on blocks, else that of the projectile its shooter names.
     /// Also its hit, which a reach takes through no ability of `bar`, the class bars'.
     pub fn of<'a>(prefabs: &super::Prefabs, bar: impl IntoIterator<Item = &'a str>) -> Self {
         let mut own = BTreeMap::new();
@@ -457,7 +457,7 @@ fn link<T: Copy>(
 /// What one ability prefab says of its attack.
 #[derive(Debug, Default, PartialEq)]
 struct PrefabAttack {
-    /// Its own melee or projectile attack on blocks.
+    /// Its own attack on blocks: melee, projectile or digging.
     attack: Option<BlockAttack>,
     /// What the same attack does to a mob or a player.
     damage: Option<DamageInfo>,
@@ -472,14 +472,14 @@ struct PrefabAttack {
 /// What the ability `prefab` says of its attack.
 fn attack_of(prefab: &super::Prefab) -> PrefabAttack {
     // The block attack is the melee component's or the projectile component's parameters, as
-    // the client's block code reads them.
-    let melee_or_projectile = prefab
-        .hits
-        .iter()
-        .find(|(kind, field, _)| {
-            [(MELEE_COMPONENT, 0), (PROJECTILE_COMPONENT, 3)].contains(&(*kind, *field))
-        })
-        .map(|(_, _, parameters)| parameters.hit);
+    // the client's block code reads them, or those of what digs, a mount's beam.
+    let hit_of = |places: &[(u64, u64)]| {
+        let mut hits = prefab.hits.iter();
+        let hit = hits.find(|(kind, field, _)| places.contains(&(*kind, *field)));
+        hit.map(|(_, _, parameters)| parameters.hit)
+    };
+    let melee_or_projectile = hit_of(&[(MELEE_COMPONENT, 0), (PROJECTILE_COMPONENT, 3)]);
+    let on_blocks = melee_or_projectile.or_else(|| hit_of(&[(DIG_COMPONENT, 0)]));
     // The hit on mobs and players: the first that deals damage, else the melee's or projectile's.
     let damage = prefab
         .hits
@@ -488,7 +488,7 @@ fn attack_of(prefab: &super::Prefab) -> PrefabAttack {
         .find(DamageInfo::deals_damage)
         .or(melee_or_projectile);
     PrefabAttack {
-        attack: melee_or_projectile.and_then(block_attack),
+        attack: on_blocks.and_then(block_attack),
         damage,
         named: prefab
             .shooter
@@ -781,6 +781,13 @@ mod tests {
             .hit(1000.0),
             0
         );
+        // A mount's beam digs, by the player's mining too.
+        let beam = prefab(vec![(
+            DIG_COMPONENT,
+            body(vec![field(0, parameters(300, 0, 3, 0.4))]),
+        )]);
+        let beam = read_prefab(&beam).attack.unwrap();
+        assert_eq!((beam.power, beam.hit(1300.0)), (300, 52));
         // What the knight's basic attack does to a mob: its flat 150 and 4.55 * physical damage.
         let knight = read_prefab(&melee).damage.unwrap();
         assert_eq!(
