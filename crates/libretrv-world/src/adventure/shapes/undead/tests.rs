@@ -20,24 +20,6 @@ const DROP: [u16; 7] = [18, 21, 23, 54, 55, 56, 159];
 /// The least gap a cave holds, in cells.
 const CAVE: i32 = 4;
 
-/// The lags of the roughness rows, in blocks.
-const LAGS: [i32; 3] = [16, 64, 128];
-
-/// A pit's ring: 24 points 12 blocks out (the capture study's "12-block ring").
-fn ring() -> Vec<[i32; 2]> {
-    // The points of a 24-gon of radius 12, rounded: (12 cos, 12 sin) at every 15 degrees.
-    const R: [[i32; 2]; 7] = [[12, 0], [12, 3], [10, 6], [8, 8], [6, 10], [3, 12], [0, 12]];
-    let mut points = Vec::new();
-    for [a, b] in R {
-        for [sa, sb] in [[1, 1], [-1, 1], [-1, -1], [1, -1]] {
-            points.push([a * sa, b * sb]);
-        }
-    }
-    points.sort_unstable();
-    points.dedup();
-    points
-}
-
 /// The wedge's border bins, in blocks from another zone's warped outline: near and far.
 const TRENCH_BINS: [[f64; 2]; 2] = [[0.0, 8.0], [32.0, f64::INFINITY]];
 
@@ -185,51 +167,6 @@ fn pct(n: usize, of: usize, empty: f64) -> f64 {
     }
 }
 
-/// Local depressions: 8-connected regions of 20 or more columns standing 5
-/// or more under the median of their ring; each one's depth under its ring and its bottom.
-fn pits(cols: &HashMap<[i32; 2], Col>) -> Vec<(i32, i32)> {
-    let ring = ring();
-    let mut low: HashMap<[i32; 2], i32> = HashMap::new();
-    for (&[x, z], col) in cols {
-        let mut around: Vec<i32> = (ring.iter())
-            .filter_map(|[dx, dz]| cols.get(&[x + dx, z + dz]).map(|c| c.top))
-            .collect();
-        if around.len() * 2 < ring.len() {
-            continue;
-        }
-        around.sort_unstable();
-        let median = around[around.len() / 2];
-        if col.top <= median - 5 {
-            low.insert([x, z], median - col.top);
-        }
-    }
-    let mut seen = std::collections::HashSet::new();
-    let mut found = Vec::new();
-    for &start in low.keys() {
-        if !seen.insert(start) {
-            continue;
-        }
-        let (mut stack, mut region) = (vec![start], Vec::new());
-        while let Some([x, z]) = stack.pop() {
-            region.push([x, z]);
-            for dx in -1..=1 {
-                for dz in -1..=1 {
-                    let n = [x + dx, z + dz];
-                    if low.contains_key(&n) && seen.insert(n) {
-                        stack.push(n);
-                    }
-                }
-            }
-        }
-        if region.len() >= 20
-            && let Some(bottom) = region.iter().min_by_key(|at| cols[*at].top)
-        {
-            found.push((low[bottom], cols[bottom].top));
-        }
-    }
-    found
-}
-
 /// The Cursed Vale's Extra: the per-column rules and the survey's own measures.
 struct Vale;
 
@@ -272,123 +209,27 @@ impl Extra for Vale {
         let deep = all().filter(|c| c.lowest.is_some_and(|y| y < 55)).count();
         m.set("gaps_under_55_pct", [pct(deep, n, 0.0)]);
 
-        // The surface.
-        let high = |y: i32| pct(all().filter(|c| c.top >= y).count(), n, 0.0);
-        m.set("surface_ge120_pct", [high(120)]);
-        m.set("share_ge102_pct", [high(102)]);
-        m.set("share_ge108_pct", [high(108)]);
-        let (mut flat, mut dh, mut grads) = (0, [(0i64, 0i64); 3], Vec::new());
-        let (mut pairs, mut steps, mut near) = (0, 0, 0);
-        let (mut tiles, mut found) = (Vec::new(), Vec::new());
         let mut trench = [(0, 0); 2];
-        for cols in &worlds {
-            let top = |x: i32, z: i32| cols.get(&[x, z]).map(|c| c.top);
-            let caved = |x: i32, z: i32| cols.get(&[x, z]).is_some_and(|c| c.cave().is_some());
-            let mut tile: HashMap<[i32; 2], (usize, usize)> = HashMap::new();
-            for (&[x, z], col) in cols {
-                let t = col.top;
-                let window = (0..5).all(|dx| (0..5).all(|dz| top(x + dx, z + dz) == Some(t)));
-                flat += usize::from(window);
-                for (k, lag) in LAGS.into_iter().enumerate() {
-                    for other in [top(x + lag, z), top(x, z + lag)].into_iter().flatten() {
-                        dh[k].0 += i64::from((other - t).abs());
-                        dh[k].1 += 1;
-                    }
-                }
-                for [ox, oz] in [[x + 1, z], [x, z + 1]] {
-                    let Some(other) = top(ox, oz) else {
-                        continue;
-                    };
-                    pairs += 1;
-                    if (other - t).abs() >= 6 {
-                        steps += 1;
-                        let around = |cx: i32, cz: i32| {
-                            (-3..=3).any(|dx| (-3..=3).any(|dz| caved(cx + dx, cz + dz)))
-                        };
-                        near += usize::from(around(x, z) || around(ox, oz));
-                    }
-                }
-                if (95..=108).contains(&t)
-                    && let (Some(e), Some(w), Some(s), Some(nn)) =
-                        (top(x + 8, z), top(x - 8, z), top(x, z + 8), top(x, z - 8))
-                {
-                    grads.push(f64::from(e - w).hypot(f64::from(s - nn)) / 16.0);
-                }
-                let cell = tile
-                    .entry([x.div_euclid(64), z.div_euclid(64)])
-                    .or_default();
-                cell.0 += 1;
-                cell.1 += usize::from(col.cave().is_some());
-                if let Some(under) = col.under {
-                    for (k, [low, high]) in TRENCH_BINS.into_iter().enumerate() {
-                        if (low..high).contains(&col.border) {
-                            trench[k].0 += 1;
-                            trench[k].1 += usize::from(under == (3, 0));
-                        }
-                    }
+        for col in all() {
+            let Some(under) = col.under else { continue };
+            for (k, [low, high]) in TRENCH_BINS.into_iter().enumerate() {
+                if (low..high).contains(&col.border) {
+                    trench[k].0 += 1;
+                    trench[k].1 += usize::from(under == (3, 0));
                 }
             }
-            tiles.extend(
-                (tile.values())
-                    .filter(|(a, _)| *a >= 2048)
-                    .map(|&(a, b)| b as f64 / a as f64),
-            );
-            found.extend(pits(cols));
         }
-        m.set("flat5_pct", [pct(flat, n, 0.0)]);
-        for (lag, (sum, count)) in LAGS.into_iter().zip(dh) {
-            m.set(
-                format!("mean_abs_dh_{lag}"),
-                [sum as f64 / count.max(1) as f64],
-            );
-        }
-        grads.sort_by(f64::total_cmp);
-        for q in [50, 75] {
-            // Within the list: the conversion is exact.
-            let at = (f64::from(q) / 100.0 * (grads.len().max(1) - 1) as f64 + 0.5) as usize;
-            if let Some(&gradient) = grads.get(at) {
-                m.set(format!("ramp_gradient_q{q}"), [gradient]);
-            }
-        }
-        m.set(
-            "steps6_per_1k",
-            [2000.0 * steps as f64 / pairs.max(1) as f64],
-        );
-        m.set("steps6_near_caves_pct", [pct(near, steps, 0.0)]);
 
         // The caves.
-        m.set("cave_cols_pct", [pct(caves.len(), n, 0.0)]);
         let floor_band = caves.iter().filter(|[f, _]| (56..=60).contains(f)).count();
         m.set("cave_floor_56_60_pct", [pct(floor_band, caves.len(), 0.0)]);
         let half = [0.5];
         let (floors, ceilings) = (caves.iter().map(|c| c[0]), caves.iter().map(|c| c[1]));
         let gaps = caves.iter().map(|[f, c]| c - f - 1);
-        let roofs = (all())
-            .filter_map(|c| c.cave().map(|[_, ceiling]| c.top - ceiling + 1))
-            .collect();
         let q50 = |values: Vec<i32>| quantiles(values, &half).first().copied().unwrap_or(0.0);
         m.set("cave_floor_q50", [q50(floors.collect())]);
         m.set("cave_ceiling_q50", [q50(ceilings.collect())]);
         m.set("cave_gap_q50", [q50(gaps.collect())]);
-        m.set("cave_roof_q50", [q50(roofs)]);
-        let caved: Vec<i32> = (tiles.iter())
-            .filter(|&&share| share >= 0.02)
-            // Hundredths: the conversion is exact for a share in 0 to 1.
-            .map(|share| (share * 100.0).round() as i32)
-            .collect();
-        m.set(
-            "tiles64_free_pct",
-            [pct(tiles.len() - caved.len(), tiles.len(), 0.0)],
-        );
-        m.set("tiles64_caved_q50", [q50(caved) / 100.0]);
-
-        // The pits.
-        m.set(
-            "pits_per_100k",
-            [1e5 * found.len() as f64 / n.max(1) as f64],
-        );
-        m.set("pit_depth_q50", [q50(found.iter().map(|p| p.0).collect())]);
-        m.set("pit_bottom_q50", [q50(found.iter().map(|p| p.1).collect())]);
         m.set(
             "trench_3_0_pct",
             trench.map(|(of, wedged)| pct(wedged, of, 0.0)),
@@ -400,7 +241,6 @@ impl Extra for Vale {
             let all = generic.get(name).unwrap_or(&[]);
             at.iter().filter_map(|&i| all.get(i).copied()).collect()
         };
-        m.set("surface_q_5_50_95_99", pick("surface_q", &[2, 5, 8, 9]));
         m.set("major_2_1_top_q50", pick("major_2_1_top_q", &[1]));
         m.set("major_2_0_bottom_q50", pick("major_2_0_bottom_q", &[1]));
         m

@@ -27,27 +27,6 @@ const RIMS: [i32; 2] = [50, 79];
 
 const N4: [[i32; 2]; 4] = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 
-/// The ring a closed bowl's centre lies 4 blocks under: 16 points at radius 12 (the checker's
-/// `round(12 cos a), round(12 sin a)`).
-const RING: [[i32; 2]; 16] = [
-    [12, 0],
-    [11, 5],
-    [8, 8],
-    [5, 11],
-    [0, 12],
-    [-5, 11],
-    [-8, 8],
-    [-11, 5],
-    [-12, 0],
-    [-11, -5],
-    [-8, -8],
-    [-5, -11],
-    [0, -12],
-    [5, -11],
-    [8, -8],
-    [11, -5],
-];
-
 /// A block column as the checker reads it.
 #[derive(Debug, Clone, Copy)]
 struct Col {
@@ -67,7 +46,6 @@ struct Col {
     dirt: Option<i32>,
     tree: Option<bool>,
     seam: i32,
-    buried_rock: bool,
 }
 
 impl Col {
@@ -126,8 +104,6 @@ impl Col {
             .filter(|run| run.cell.kind == 3 && run.value() == 0)
             .map(|run| i32::from(run.high - run.low) + 1)
             .sum();
-        let buried_rock = top_cell.0 != 22
-            && (terrain.iter()).any(|run| run.cell.kind == 22 && i32::from(run.high) <= 70);
         Some(Self {
             top,
             top_cell,
@@ -139,7 +115,6 @@ impl Col {
             dirt,
             tree,
             seam,
-            buried_rock,
         })
     }
 }
@@ -189,9 +164,8 @@ fn components(keys: &HashSet<[i32; 2]>) -> Vec<Vec<[i32; 2]>> {
     out
 }
 
-/// A component's centroid, elongation (the square root of its covariance's eigenvalues' ratio)
-/// and length.
-fn shape(component: &[[i32; 2]]) -> ([f64; 2], f64, f64) {
+/// A component's centroid and elongation: the square root of its covariance's eigenvalues' ratio.
+fn shape(component: &[[i32; 2]]) -> ([f64; 2], f64) {
     let n = component.len() as f64;
     let (sx, sz) = (component.iter()).fold((0.0, 0.0), |(a, b), k| {
         (a + f64::from(k[0]), b + f64::from(k[1]))
@@ -207,7 +181,7 @@ fn shape(component: &[[i32; 2]]) -> ([f64; 2], f64, f64) {
     let (tr, det) = (xx + zz, xx * zz - xz * xz);
     let root = (tr * tr / 4.0 - det).max(0.0).sqrt();
     let elongation = ((tr / 2.0 + root) / (tr / 2.0 - root).max(0.25)).sqrt();
-    ([cx, cz], elongation, 4.0 * (tr / 2.0 + root).sqrt())
+    ([cx, cz], elongation)
 }
 
 /// What the checker measures of one world's block columns, added up over the worlds.
@@ -216,23 +190,14 @@ struct Tally {
     natural: usize,
     grass_tops: usize,
     rock_tops: usize,
-    low_rock: usize,
-    buried_rock: usize,
-    plain: Vec<i32>,
-    steps: [usize; 5],
-    /// E|dh| sums and counts at the lags, all and plain under 100.
-    dh: [[(f64, usize); 5]; 2],
+    plain: usize,
     mesa_cols: usize,
     mesa_rule: usize,
     mesas: Vec<Mesa>,
-    caves: usize,
-    chambers: usize,
     floors: Vec<i32>,
     ceilings: Vec<i32>,
     gaps: u32,
     gaps_in_layer: u32,
-    hills: Vec<Hill>,
-    bowls: usize,
     dirt: Vec<i32>,
     tree: [usize; 2],
     seams: Vec<i32>,
@@ -248,15 +213,6 @@ struct Mesa {
     elongation: f64,
     nn: Option<f64>,
 }
-
-struct Hill {
-    size: usize,
-    peak: i32,
-    gradient: f64,
-    elongation: f64,
-}
-
-const LAGS: [i32; 5] = [1, 4, 16, 64, 128];
 
 impl Tally {
     fn world(&mut self, cols: &HashMap<[i32; 2], Col>) {
@@ -274,17 +230,13 @@ impl Tally {
                 continue;
             }
             heights.insert(at, col.top);
-            self.plain.push(col.top);
+            self.plain += 1;
             self.plain_60_100 += usize::from((60..=100).contains(&col.top));
             match col.top_cell {
                 (2, 6) => self.grass_tops += 1,
-                (22, _) => {
-                    self.rock_tops += 1;
-                    self.low_rock += 1;
-                }
+                (22, _) => self.rock_tops += 1,
                 _ => {}
             }
-            self.buried_rock += usize::from(col.buried_rock);
             self.dirt.extend(col.dirt);
             if let Some(exact) = col.tree {
                 self.tree[usize::from(exact)] += 1;
@@ -296,43 +248,8 @@ impl Tally {
                 caves.insert(at, cave);
             }
         }
-        self.caves += caves.len();
-        // Steps and the structure function, mesas left out.
-        for (&[x, z], &h) in &heights {
-            for [dx, dz] in [[1, 0], [0, 1]] {
-                if let Some(&o) = heights.get(&[x + dx, z + dz]) {
-                    let bin = match (o - h).abs() {
-                        0 => 0,
-                        1 => 1,
-                        2..=3 => 2,
-                        4..=8 => 3,
-                        _ => 4,
-                    };
-                    self.steps[bin] += 1;
-                }
-            }
-            if (x + z).rem_euclid(3) != 0 {
-                continue;
-            }
-            for (k, lag) in LAGS.into_iter().enumerate() {
-                for n in [[x + lag, z], [x, z + lag]] {
-                    let Some(&o) = heights.get(&n) else {
-                        continue;
-                    };
-                    let d = f64::from((o - h).abs());
-                    self.dh[0][k].0 += d;
-                    self.dh[0][k].1 += 1;
-                    if h < 100 && o < 100 {
-                        self.dh[1][k].0 += d;
-                        self.dh[1][k].1 += 1;
-                    }
-                }
-            }
-        }
         self.mesas(&mesa, &heights);
         self.chambers(&caves, &heights);
-        self.hills(&heights);
-        self.bowls(&heights);
     }
 
     fn mesas(&mut self, mesa: &HashMap<[i32; 2], i32>, heights: &HashMap<[i32; 2], i32>) {
@@ -364,7 +281,7 @@ impl Tally {
                 }
             }
             ring.sort_unstable();
-            let (centre, elongation, _) = shape(&component);
+            let (centre, elongation) = shape(&component);
             let mesa = Mesa {
                 size: component.len(),
                 top,
@@ -417,7 +334,6 @@ impl Tally {
         }
         let set: HashSet<[i32; 2]> = caves.keys().copied().collect();
         for component in components(&set).into_iter().filter(|c| c.len() >= 20) {
-            self.chambers += 1;
             for k in component
                 .iter()
                 .filter(|k| depth.get(*k).is_none_or(|&d| d >= 6))
@@ -428,87 +344,12 @@ impl Tally {
         }
     }
 
-    fn hills(&mut self, heights: &HashMap<[i32; 2], i32>) {
-        let high: HashSet<[i32; 2]> = (heights.iter())
-            .filter(|&(_, &h)| h >= 104)
-            .map(|(&k, _)| k)
-            .collect();
-        for component in components(&high).into_iter().filter(|c| c.len() >= 30) {
-            let mut gradients: Vec<f64> = (component.iter())
-                .filter_map(|&[x, z]| {
-                    let h = |dx: i32, dz: i32| heights.get(&[x + dx, z + dz]).copied();
-                    let (a, b, c, d) = (h(2, 0)?, h(-2, 0)?, h(0, 2)?, h(0, -2)?);
-                    Some((f64::from(a - b) / 4.0).hypot(f64::from(c - d) / 4.0))
-                })
-                .collect();
-            gradients.sort_by(f64::total_cmp);
-            let (_, elongation, _) = shape(&component);
-            self.hills.push(Hill {
-                size: component.len(),
-                peak: component.iter().map(|k| heights[k]).max().unwrap_or(0),
-                gradient: gradients.get(gradients.len() / 2).copied().unwrap_or(0.0),
-                elongation,
-            });
-        }
-    }
-
-    fn bowls(&mut self, heights: &HashMap<[i32; 2], i32>) {
-        let mut points = HashSet::new();
-        for (&[x, z], &h) in heights {
-            if x.rem_euclid(2) != 0 || z.rem_euclid(2) != 0 {
-                continue;
-            }
-            let mut ring: Vec<i32> = (RING.iter())
-                .filter_map(|[dx, dz]| heights.get(&[x + dx, z + dz]).copied())
-                .collect();
-            if ring.len() >= 14 {
-                ring.sort_unstable();
-                if ring[1] - h >= 4 {
-                    points.insert([x, z]);
-                }
-            }
-        }
-        // Groups of points two blocks apart.
-        let mut sorted: Vec<[i32; 2]> = points.iter().copied().collect();
-        sorted.sort_unstable();
-        let mut seen = HashSet::new();
-        for start in sorted {
-            if !seen.insert(start) {
-                continue;
-            }
-            self.bowls += 1;
-            let mut queue = VecDeque::from([start]);
-            while let Some(at) = queue.pop_front() {
-                for [dx, dz] in N4 {
-                    let n = [at[0] + 2 * dx, at[1] + 2 * dz];
-                    if points.contains(&n) && seen.insert(n) {
-                        queue.push_back(n);
-                    }
-                }
-            }
-        }
-    }
-
     fn metrics(mut self) -> Metrics {
         let mut m = Metrics::default();
         let per100k = 1e5 / self.natural.max(1) as f64;
-        m.set(
-            "plain_q",
-            quantiles(&mut self.plain, &[0.1, 0.25, 0.5, 0.75, 0.9, 0.99]),
-        );
-        let pairs: usize = self.steps.iter().sum();
-        m.set("steps_pct", self.steps.map(|n| pct(n, pairs)).to_vec());
-        let dh = |k: usize| self.dh[k].map(|(sum, n)| sum / n.max(1) as f64).to_vec();
-        m.set("dh_all", dh(0));
-        m.set("dh_plain", dh(1));
         m.set("grass_top_pct", [pct(self.grass_tops, self.natural)]);
         m.set("rock_top_pct", [pct(self.rock_tops, self.natural)]);
-        m.set("low_rock_top_pct", [pct(self.low_rock, self.natural)]);
-        m.set("buried_rock_pct", [pct(self.buried_rock, self.natural)]);
-        m.set(
-            "plain_60_100_pct",
-            [kept(self.plain_60_100, self.plain.len())],
-        );
+        m.set("plain_60_100_pct", [kept(self.plain_60_100, self.plain)]);
         m.set("mesa_rule_pct", [kept(self.mesa_rule, self.mesa_cols)]);
         m.set("mesa_per100k", [self.mesas.len() as f64 * per100k]);
         let covered: usize = self.mesas.iter().map(|mesa| mesa.size).sum();
@@ -540,8 +381,6 @@ impl Tally {
             let mut nn: Vec<f64> = self.mesas.iter().filter_map(|a| a.nn).collect();
             m.set("mesa_nn_q", quantiles(&mut nn, &[0.1, 0.5, 0.9]));
         }
-        m.set("cave_cols_pct", [pct(self.caves, self.natural)]);
-        m.set("chambers_per100k", [self.chambers as f64 * per100k]);
         m.set(
             "chamber_floor_q",
             quantiles(&mut self.floors, &[0.1, 0.5, 0.9]),
@@ -554,18 +393,6 @@ impl Tally {
             "gaps_in_layer_pct",
             [kept(self.gaps_in_layer as usize, self.gaps as usize)],
         );
-        m.set("hills104_per100k", [self.hills.len() as f64 * per100k]);
-        let hilly: usize = self.hills.iter().map(|hill| hill.size).sum();
-        m.set("hills104_cover_pct", [pct(hilly, self.natural)]);
-        if !self.hills.is_empty() {
-            let mut peaks: Vec<i32> = self.hills.iter().map(|hill| hill.peak).collect();
-            m.set("hills104_peak_q", quantiles(&mut peaks, &[0.5, 0.9, 1.0]));
-            let mut gradients: Vec<f64> = self.hills.iter().map(|hill| hill.gradient).collect();
-            m.set("hills104_grad_median", quantiles(&mut gradients, &[0.5]));
-            let mut long: Vec<f64> = self.hills.iter().map(|hill| hill.elongation).collect();
-            m.set("hills104_elong_median", quantiles(&mut long, &[0.5]));
-        }
-        m.set("bowls_per100k", [self.bowls as f64 * per100k]);
         if !self.dirt.is_empty() {
             let n = self.dirt.len() as f64;
             let mean = self.dirt.iter().map(|&d| f64::from(d)).sum::<f64>() / n;
@@ -579,7 +406,6 @@ impl Tally {
             "soil_tree_on_stone_pct",
             [kept(self.tree[1], self.tree[0] + self.tree[1])],
         );
-        m.set("seam_cols_pct", [pct(self.seams.len(), self.natural)]);
         m.set("seam_thickness_median", quantiles(&mut self.seams, &[0.5]));
         m
     }

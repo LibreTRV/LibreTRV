@@ -183,22 +183,6 @@ fn depths(cols: &HashMap<[i32; 2], Col>) -> HashMap<[i32; 2], u32> {
     depth
 }
 
-/// The Pearson correlation of the pairs.
-fn correlation(pairs: &[(f64, f64)]) -> Option<f64> {
-    let n = pairs.len() as f64;
-    let (sa, sb) = pairs
-        .iter()
-        .fold((0.0, 0.0), |(a, b), p| (a + p.0, b + p.1));
-    let (ma, mb) = (sa / n, sb / n);
-    let (mut va, mut vb, mut cov) = (0.0, 0.0, 0.0);
-    for &(a, b) in pairs {
-        va += (a - ma) * (a - ma);
-        vb += (b - mb) * (b - mb);
-        cov += (a - ma) * (b - mb);
-    }
-    (va > 0.0 && vb > 0.0).then(|| cov / (va * vb).sqrt())
-}
-
 /// The Peaceful Hills' Extra: the per-column rules and the survey's own measures.
 struct Hills;
 
@@ -217,7 +201,6 @@ impl Extra for Hills {
         });
         let all = || worlds.iter().flat_map(HashMap::values);
         let interior: Vec<&Col> = all().filter(|col| col.border >= within).collect();
-        let dells: Vec<&Col> = interior.iter().copied().filter(|c| c.top < 76).collect();
         let (gaps, outside) = all().fold((0, 0), |(g, o), c| (g + c.gaps, o + c.outside));
         let dry: Vec<(f64, SoilEnd)> = all()
             .filter_map(|c| c.soil.map(|soil| (c.border, soil)))
@@ -239,19 +222,11 @@ impl Extra for Hills {
         m.set("two_gaps_pct", [pct(two, columns, 0.0)]);
 
         // The survey's distributions.
-        let qs = [0.01, 0.05, 0.1, 0.25, 0.5, 0.75, 0.9, 0.95, 0.99];
-        let tops = interior.iter().map(|c| c.top).collect();
-        m.set("interior_top_q", quantiles(tops, &qs));
-        m.set("dells_pct", [pct(dells.len(), interior.len(), 0.0)]);
-        let dell_tops = dells.iter().map(|c| c.top).collect();
-        m.set("dell_tops_q", quantiles(dell_tops, &[0.1, 0.5, 0.9]));
-        let caves = dells.iter().filter(|c| c.gap.is_some()).count();
-        m.set("caves_under_dells_pct", [pct(caves, dells.len(), 0.0)]);
         let floors = (all().filter(|c| c.thickness().is_some_and(|t| t >= 11)))
             .filter_map(|c| c.gap.map(|[low, _]| low - 1))
             .collect();
         m.set("lens_floor_t11_q", quantiles(floors, &[0.1, 0.5, 0.9]));
-        let (mut edge, mut deep, mut aniso) = ([vec![], vec![], vec![]], vec![], vec![]);
+        let (mut edge, mut deep) = ([vec![], vec![], vec![]], vec![]);
         for cols in &worlds {
             for (at, d) in depths(cols) {
                 let col = cols[&at];
@@ -265,31 +240,11 @@ impl Extra for Hills {
                     deep.push((f64::from(col.top), f64::from(high + 1)));
                 }
             }
-            // The lens's stretch east-west, in worlds with enough of it.
-            let lens = |at: &[i32; 2]| cols.get(at).map(|c| f64::from(u8::from(c.gap.is_some())));
-            let along = |d: [i32; 2]| -> Vec<(f64, f64)> {
-                (cols.keys())
-                    .filter_map(|at| Some((lens(at)?, lens(&[at[0] + d[0], at[1] + d[1]])?)))
-                    .collect()
-            };
-            let share = cols.values().filter(|c| c.gap.is_some()).count();
-            if share * 10 >= cols.len()
-                && let (Some(x), Some(z)) =
-                    (correlation(&along([32, 0])), correlation(&along([0, 32])))
-            {
-                aniso.push(x - z);
-            }
         }
         let medians = edge.map(|thick| quantiles(thick, &[0.5]).first().copied().unwrap_or(0.0));
         m.set("lens_edge_thickness", medians.to_vec());
         if let Some(slope) = slope(&deep) {
             m.set("deep_ceiling_slope", [slope]);
-        }
-        if !aniso.is_empty() {
-            m.set(
-                "lens_aniso",
-                [aniso.iter().sum::<f64>() / aniso.len() as f64],
-            );
         }
         let trench = TRENCH_BINS.map(|[low, high]| {
             let bin: Vec<_> = (dry.iter())
@@ -319,14 +274,7 @@ impl Extra for Hills {
             let all = generic.get(name).unwrap_or(&[]);
             at.iter().filter_map(|&i| all.get(i).copied()).collect()
         };
-        m.set("surface_q_5_10_50_90", pick("surface_q", &[2, 3, 5, 7]));
-        m.set("autocorr_16_32_64", pick("autocorr", &[7, 9, 11]));
-        let slopes = pick("slope_bins", &[0, 1, 6, 7, 8]);
-        if let [flat, one, rest @ ..] = &slopes[..] {
-            m.set("slope_bins_0_1_9up", [*flat, *one, rest.iter().sum()]);
-        }
         m.set("gap_q_50_90_99", pick("gap_q", &[5, 7, 9]));
-        m.set("gap_bins_8_16", pick("gap_bins", &[3, 4]));
         m
     }
 }

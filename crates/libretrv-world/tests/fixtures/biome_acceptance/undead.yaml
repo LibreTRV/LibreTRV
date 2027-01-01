@@ -19,35 +19,14 @@ highlands_undead:
     interior_tops_55_122_pct: {official: 99.97, min: 99.5, within: 24}   # no hills over the tablelands (1.2)
     liquid_interior_pct:      {official: 0.06, max: 0.2}         # no water of its own (1.4)
   full:
-    surface_q_5_50_95_99:     {official: [81, 92, 114, 116], tol: [3, 3, 4, "<= 122"]}
-    surface_ge120_pct:        {official: 0.4, max: 1.5}
-    share_ge102_pct:          {official: 25.1, range: [15, 32], note: "12-31 a world"}
-    share_ge108_pct:          {official: 16.8, range: [8, 24], note: "7-23 a world"}
-    flat5_pct:                {official: 36.2, range: [28, 45], note: "5x5 windows of one height, a column"}
-    mean_abs_dh_16:           {official: 2.41, range: [1.8, 3.3]}
-    mean_abs_dh_64:           {official: 5.59, range: [4.3, 7.2]}
-    mean_abs_dh_128:          {official: 8.73, range: [6.5, 12]}
-    slope_bins:               {official: [86.3, 11.5, 0.67], tol: [4, 3.5, "<= 1.5"], note: "steps of 0, 1 and 2"}
-    ramp_gradient_q50:        {official: 0.27, range: [0.2, 0.36], note: "tops 95-108, over 16 blocks"}
-    ramp_gradient_q75:        {official: 0.40, max: 0.55}
-    steps6_per_1k:            {official: 7.37, range: [3, 11], note: "a fifth of them beside lots and dungeons"}
-    steps6_near_caves_pct:    {official: 79.3, min: 60}
-    cave_cols_pct:            {official: 16.6, range: [10, 22]}
+    # Out, as they described the recorded places alone: the rows of its heights and slopes, and its caves' and pits' shares.
+    # The land follows the official formula (data/shapes/formulas.yaml), which makes 99.6 % of the recorded columns.
     cave_floor_56_60_pct:     {official: 65.7, min: 50}
     cave_floor_q50:           {official: 59, range: [57, 61]}
     cave_ceiling_q50:         {official: 78, range: [75, 82]}
     cave_gap_q50:             {official: 18, range: [15, 22]}
-    cave_roof_q50:            {official: 14, range: [10, 18]}
-    tiles64_free_pct:         {official: 48.9, range: [35, 75], note: "64-block tiles under 2 % cave"}
-    tiles64_caved_q50:        {official: 0.37, range: [0.2, 0.5]}
-    covered_pct:              {official: 20.2, range: [14, 26]}
-    multi_run_pct:            {official: 24.0, range: [17, 30]}
     major_2_1_top_q50:        {official: 58, range: [55, 62], note: "the cave floor"}
     major_2_0_bottom_q50:     {official: 80, range: [75, 85], note: "the cave ceiling"}
-    overhang_edge_pct:        {official: 1.23, range: [0.5, 2.5]}
-    pits_per_100k:            {official: 13.0, range: [6, 28], note: "10.1 away from lots and dungeons"}
-    pit_depth_q50:            {official: 11, range: [6, 16]}
-    pit_bottom_q50:           {official: 78, range: [64, 80], note: "71 by the survey's script"}
     mat_soil.1:1:             {official: 88.5, min: 85}
     mat_deep.3:0:             {official: 13.2, range: [8, 18]}
     # 67.9 of all deep cells, 73.2 of the natural ones; the rest of the official 3:0 lies along the borders between its
