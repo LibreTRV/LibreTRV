@@ -268,3 +268,27 @@ lands:
       edges:
         - {from: 0.4949495, to: 0.65656567, curve: smoothstep}
         - {from: 1, to: 1, curve: linear}
+
+  # Saurian Swamp: ground just over the water, low domes, and creeks that bring both down to it.
+  dinosaur_swamp_01:
+    standing: {liquid: water, level: 60}
+    shifted: &jungle !sum
+      - 59.5
+      - !times
+        - !highest
+          - !times
+            - {noise: [2, 40, 42], to: [1, 3]}
+            - {cell: [6, 6], to: [1, 0.5], curve: smoothstep}
+          - !times
+            - {noise: [2, 150, 150], to: [-11, 11.5], curve: !mirrorcurve 0.35}
+            - {absnoise: [2, 300, 300], octaves: [1.23792, 1.88], to: [0, 1], curve: !mirrorcurve 1}
+        - !rise
+          of: {absnoise: [2, 60, 60], to: [0, 1], curve: !mirrorcurve 0.2}
+          from: 0.493
+          to: 0.55
+
+  # Primal Preserve: the swamp 5 blocks higher, its creeks dry.
+  dinosaur_forest_01:
+    shifted: !sum
+      - 5
+      - *jungle

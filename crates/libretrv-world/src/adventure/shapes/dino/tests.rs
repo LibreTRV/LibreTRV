@@ -140,31 +140,6 @@ fn cols_of(sample: &Sample) -> Vec<HashMap<[i32; 2], Col>> {
         .collect()
 }
 
-/// The floor's measures that its zones' borders do not move: its quantiles, spread and high
-/// ground under `prefix`, and its water's depth, over `cols`.
-fn floor_measures(m: &mut Metrics, prefix: &str, cols: &[&Col], base: i32) {
-    let n = cols.len();
-    let floors: Vec<f64> = cols.iter().map(|c| f64::from(c.floor)).collect();
-    let qs = [0.1, 0.5, 0.9, 0.99];
-    m.set(
-        format!("{prefix}floor_q_10_50_90_99"),
-        quantiles(floors.clone(), &qs),
-    );
-    let mean = floors.iter().sum::<f64>() / n.max(1) as f64;
-    let var = floors.iter().map(|f| (f - mean).powi(2)).sum::<f64>() / n.max(1) as f64;
-    m.set(format!("{prefix}floor_sd"), [var.sqrt()]);
-    let high = cols.iter().filter(|c| c.floor >= base + 4).count();
-    m.set(format!("{prefix}level_ge4_pct"), [pct(high, n, 0.0)]);
-    let wet: Vec<i32> = (cols.iter())
-        .filter_map(|c| c.water.as_ref().map(|w| w.0 - c.floor))
-        .collect();
-    let shallow = wet.iter().filter(|&&depth| depth == 1).count();
-    m.set(
-        format!("{prefix}wet_depth_1_pct"),
-        [pct(shallow, wet.len(), 100.0)],
-    );
-}
-
 /// `n` of `of` in percent; `empty` where `of` is 0 (a rule held by no column holds).
 fn pct(n: usize, of: usize, empty: f64) -> f64 {
     if of == 0 {
@@ -290,6 +265,16 @@ impl Extra for Jungle {
         let at_60 = (wet.iter()).filter(|c| c.water.as_ref().is_some_and(|w| w.0 == 60));
         m.set("water_top_60_pct", [pct(at_60.count(), wet.len(), 100.0)]);
         m.set("wet_pct", [pct(wet.len(), n, 0.0)]);
+        // 32 or more from another zone's outline, past the border ramps, whose heights follow the
+        // zones beside.
+        let inner: Vec<i32> = (wet.iter().filter(|c| c.border >= 32.0))
+            .filter_map(|c| c.water.as_ref().map(|w| w.0 - c.floor))
+            .collect();
+        let shallow = inner.iter().filter(|&&depth| depth == 1).count();
+        m.set(
+            "interior_wet_depth_1_pct",
+            [pct(shallow, inner.len(), 100.0)],
+        );
         m.set("canopy_columns_pct", [pct(covered.len(), n, 0.0)]);
         // The canopy's holes of 4 columns or more and the updrafts' clusters (dino_accept.py).
         let per_10k = |count: usize| 1e4 * count as f64 / n.max(1) as f64;
@@ -311,11 +296,6 @@ impl Extra for Jungle {
         m.set("canopy_outside_per_column", [per_column]);
 
         // The floor.
-        // The interior: 32 or more from another zone's outline, past the border ramps, whose
-        // heights follow the zones beside.
-        floor_measures(&mut m, "", &all().collect::<Vec<_>>(), base);
-        let interior: Vec<&Col> = all().filter(|c| c.border >= 32.0).collect();
-        floor_measures(&mut m, "interior_", &interior, base);
         let level = |at: i32| {
             pct(
                 all().filter(|c| (c.floor - base).min(4) == at).count(),
@@ -329,19 +309,6 @@ impl Extra for Jungle {
         let floors: Vec<f64> = all().map(|c| f64::from(c.floor)).collect();
         let mean = floors.iter().sum::<f64>() / n.max(1) as f64;
         let var = floors.iter().map(|f| (f - mean).powi(2)).sum::<f64>() / n.max(1) as f64;
-        let mut steps = [0usize; 3];
-        for cols in &worlds {
-            for (at, col) in cols {
-                for [dx, dz] in [[1, 0], [0, 1]] {
-                    if let Some(other) = cols.get(&[at[0] + dx, at[1] + dz]) {
-                        steps[((col.floor - other.floor).unsigned_abs() as usize).min(2)] += 1;
-                    }
-                }
-            }
-        }
-        let total: usize = steps.iter().sum();
-        m.set("floor_dh_0_pct", [pct(steps[0], total, 0.0)]);
-        m.set("floor_dh_ge2_pct", [pct(steps[2], total, 0.0)]);
         for lag in [8, 16, 32] {
             m.set(
                 format!("floor_autocorr_{lag}"),
@@ -349,18 +316,14 @@ impl Extra for Jungle {
             );
         }
 
-        // The channels, the domes.
+        // The channels.
         let mut dips = Vec::new();
-        let mut domes = 0;
         for cols in &worlds {
             dips.extend(
                 (components(cols, |c| c.floor < base).into_iter())
                     .filter(|(_, clean)| *clean)
                     .map(|(cells, _)| cells),
             );
-            domes += (components(cols, |c| c.floor >= base + 4).into_iter())
-                .filter(|(cells, _)| cells.len() >= 20)
-                .count();
         }
         let per_10k = |count: usize| 1e4 * count as f64 / n.max(1) as f64;
         m.set("dips_per_10k", [per_10k(dips.len())]);
@@ -374,7 +337,6 @@ impl Extra for Jungle {
         let median = |k: usize| quantiles(shapes.iter().map(|s| s[k]).collect(), &[0.5]);
         m.set("dip_width_q50", median(1));
         m.set("dip_elongation_q50", median(2));
-        m.set("domes_per_10k", [per_10k(domes)]);
 
         // The canopy.
         let c = covered.len();
