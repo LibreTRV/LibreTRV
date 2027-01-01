@@ -337,7 +337,10 @@ impl Fixtures {
             FixtureChange::Fixture(row) => {
                 let paid = self.owned.get(&row.slot).map_or(0, |held| held.paid_until);
                 let owned = owned_of(row.clone());
-                let paid_until = owned.paid_until.max(paid);
+                let paid_until = match owned.place {
+                    Some(_) => owned.paid_until.max(paid),
+                    None => owned.paid_until,
+                };
                 self.owned.insert(
                     row.slot,
                     Owned {
@@ -806,19 +809,17 @@ pub fn plan(
                 place: Some(place),
                 ..owned.clone()
             };
-            // The first rent, unless this period is paid (a fixture taken up and set down again).
+            // Each time it's set down costs the rent, as the client says before (`FUN_14067c9c0`).
             let rent = fixtures.rent(&placed);
-            if placed.paid_until <= now {
-                if short(rent) {
-                    return Err(FixtureRefusal::InsufficientCurrency);
-                }
-                placed.paid_until = period_end(now);
-                if rent > 0 {
-                    pay(&mut plan, -rent);
-                    let paid = LogKind::FixturePaidUpkeep.at(now).by(actor).count(rent);
-                    plan.log
-                        .push(paid.text(def.name_key()).detail(owned.tier.into()));
-                }
+            if short(rent) {
+                return Err(FixtureRefusal::InsufficientCurrency);
+            }
+            placed.paid_until = period_end(now);
+            if rent > 0 {
+                pay(&mut plan, -rent);
+                let paid = LogKind::FixturePaidUpkeep.at(now).by(actor).count(rent);
+                plan.log
+                    .push(paid.text(def.name_key()).detail(owned.tier.into()));
             }
             plan.changes.push(row(*slot, placed));
             plan.stamp = Some(Stamp {
@@ -841,10 +842,12 @@ pub fn plan(
                 at: place.at,
                 turns: place.turns,
             });
+            // What was paid for it is lost (`FUN_14067cc50`).
             plan.changes.push(row(
                 slot,
                 Owned {
                     place: None,
+                    paid_until: 0,
                     ..owned.clone()
                 },
             ));
@@ -870,10 +873,16 @@ pub fn plan(
                 return Err(FixtureRefusal::InsufficientCurrency);
             }
             pay(&mut plan, -cost);
+            // One that stands is built anew and has its rent paid by that (`FUN_14067b1d0`).
+            let paid_until = match owned.place {
+                Some(_) => owned.paid_until.max(period_end(now)),
+                None => owned.paid_until,
+            };
             plan.changes.push(row(
                 *slot,
                 Owned {
                     tier: next,
+                    paid_until,
                     ..owned.clone()
                 },
             ));
