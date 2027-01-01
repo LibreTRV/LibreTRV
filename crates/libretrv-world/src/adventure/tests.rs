@@ -2784,7 +2784,9 @@ fn lair_traps_stand_with_records() {
             (g.cell(x, y, z).kind, body.map(|r| r.body))
         };
         assert_eq!(stands([0, 0, -2]), (4, Some(deco.clone())));
-        assert_eq!(stands([1, 0, -1]), (0, None));
+        // The land's ground may stand there.
+        let (left, record) = stands([1, 0, -1]);
+        assert!(matches!(left, 0..=3) && record.is_none(), "{left}");
         // The turret's chunk holds its record, and the plants' around it.
         let origin = column_origin(x, z);
         let column = g.column(origin).unwrap();

@@ -202,3 +202,69 @@ lands:
         centre: {noise: [3, 200, 100], to: [100, 110]}
         open: {noise: [3, 200, 100], to: [-0.95, 0.25]}
         radius: 20
+
+  # Frigga's Fjord: a plain of low steps, and uplands of hexagons with upright walls. The pattern is ours: the official one
+  # is a picture of 8 by 6 hexagons. River beds lie under y 106, and a gorge is open to y 122 over them: how high so far off
+  # the river's middle is measured (on 18,000 recorded columns).
+  highlands_oxbow:
+    shifted: !highest
+      - !sum
+        - {hexagons: 400, to: [106.7, 110.1]}
+        - {noise: [2, 400, 220], to: [0, 4.4]}
+      - !mesa
+        pivot: 103.5
+        surface: {hexagons: 300, to: [105.1, 119.5]}
+        push: {noise: [2, 800, 640], to: [-0.5, 1.5]}
+        least: 0.5
+    fixed:
+      hollows:
+        - line: {noise: {noise: [2, 150, 150], octaves: [0.13792, 1.88], to: [-1, 1]}, at: 0.1, width: 0.1}
+          beds: [[0.5, 100], [0.866, 102], [1, 103]]
+          fill: water
+          level: 106
+          open: !steps [[1, 110], [0.9743, 111], [0.7629, 112], [0.6796, 113], [0.6178, 114], [0.5736, 115], [0.5431, 116],
+            [0.5232, 117], [0.5112, 118], [0.5043, 119], [0.5014, 120], [0.5003, 121], [0.5, 122]]
+
+  # Ancient Heights: massifs, valleys and lowland along one wide noise, rivers in the lowland.
+  spires01:
+    bare_beds: true
+    soil: tree_log
+    standing: {liquid: water, level: 60}
+    shifted: !across
+      by: {noise: [2, 250, 250], octaves: [0.23792, 0.88], to: [-1, 1]}
+      lands:
+        - !sum
+          - 62.5
+          - !times
+            - {absnoise: [2, 150, 150], to: [0, 30.25], curve: !mirrorcurve 0.35}
+            - {absnoise: [2, 300, 300], octaves: [1.23792, 1.88], to: [0.5, 1.5], curve: !mirrorcurve 1}
+        - {absnoise: [2, 250, 250], to: [62.5, 67], curve: !mirrorcurve 2}
+        - !river
+          line:
+            noise: {noise: [2, 250, 250], octaves: [0.23792, 0.88], to: [-1, 1]}
+            at: 0.25
+            width: 0.15
+            rough: {absnoise: [1, 10, 10], to: [-0.05, 0.05]}
+          bed: 54.5
+          rise: 4
+          bank: 60.5
+      edges:
+        - {from: -1.0202021, to: -0.85858583, curve: smoothstep}
+        - {from: -0.3131313, to: -0.01010101, curve: log}
+
+  # Restless Range: the same massifs, higher, with flat ground between.
+  spires02:
+    soil: tree_log
+    shifted: !across
+      by: {noise: [2, 250, 250], octaves: [0.23792, 0.88], to: [-1, 1]}
+      lands:
+        - !sum
+          - 62.5
+          - !times
+            - {absnoise: [2, 150, 150], to: [0, 60.5], curve: !mirrorcurve 0.35}
+            - {absnoise: [2, 300, 300], octaves: [1.23792, 1.88], to: [0.25, 1.25], curve: !mirrorcurve 1}
+        - {absnoise: [2, 250, 250], to: [62.5, 67], curve: !mirrorcurve 2}
+        - 61.5
+      edges:
+        - {from: 0.4949495, to: 0.65656567, curve: smoothstep}
+        - {from: 1, to: 1, curve: linear}
