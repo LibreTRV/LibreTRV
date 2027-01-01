@@ -645,6 +645,7 @@ fn overlaps(hex: Hex, size: [f32; 2], min: [i32; 2], max: [i32; 2]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::columns::{FNV_START, column_origin, fnv};
 
     /// A zone key is a club world's only for a hex that reaches into its bounds, edge hexes too,
     /// on template 1's grid and on template 2's.
@@ -661,5 +662,54 @@ mod tests {
         assert!(holds_zone(Hex::ORIGIN.key()));
         assert!(!holds_zone(Hex::new(1000, 0).key()));
         assert!(!holds_zone(Hex::new(0, -20000).key()));
+    }
+
+    /// The ground that clubs built on stays where it is, block for block: that of the highlands a
+    /// club's world begins with, and of every objective in the lands that the adventure worlds make
+    /// by the official formulas now. The digests were taken before those came in.
+    #[test]
+    fn built_ground_never_moves() {
+        const BEGINNING: &str = "";
+        const GROUNDS: [(&str, u64); 9] = [
+            (BEGINNING, 0x46B5_280B_7257_6019),
+            ("highlands", 0xAD47_973A_0D48_A3F0),
+            ("undead#2", 0x5D97_74B5_F05E_12E9),
+            ("frontier#2", 0x97F9_D582_0D18_8EB8),
+            ("tundra", 0x2FFA_054D_BCC9_17DD),
+            ("tundra01", 0x2FFA_054D_BCC9_17DD),
+            ("tundra01#2", 0xADAE_5F25_ACA7_1929),
+            ("peaceful_plains#2", 0xA22B_D423_9DA6_62DD),
+            ("parkinglot#2", 0x539B_B151_EE25_81D4),
+        ];
+        let data = crate::data::Data::builtin().clubs();
+        let mut moved = Vec::new();
+        for (objective, digest) in GROUNDS {
+            let mut template = ClubTemplate::of(data, 2, false).unwrap();
+            let hex = Hex::new(2, 1);
+            if objective != BEGINNING {
+                let path = format!("{}{objective}", crate::terraform::OBJECTIVE_PREFIX);
+                template.terraform(crate::terraform::zone(&path, hex).unwrap());
+            }
+            let club = ClubId(7);
+            let land = template.land(club, ShellTemplate::blank());
+            let site = template.zone_grid(club).site(hex).map(|at| at as i32);
+            let origin = column_origin(site[0], site[1]);
+            let mut made = FNV_START;
+            // Across the zone and over its border.
+            for step in -6..=6 {
+                for at in [
+                    [origin[0] + 16 * step, origin[1]],
+                    [origin[0], origin[1] + 16 * step],
+                ] {
+                    let column = land.column(at).unwrap();
+                    let bytes = column.to_kiwi(false, &[]).encode().unwrap();
+                    fnv(&mut made, &bytes);
+                }
+            }
+            if made != digest {
+                moved.push(format!("{objective:?}: 0x{made:016X}"));
+            }
+        }
+        assert!(moved.is_empty(), "{moved:#?}");
     }
 }
