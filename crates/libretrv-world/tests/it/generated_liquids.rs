@@ -63,7 +63,8 @@ fn settled(t: &mut Harness) -> Settled {
         for (dx, dz) in (-reach..=reach).flat_map(|dx| (-reach..=reach).map(move |dz| (dx, dz))) {
             let origin = libretrv_world::column_origin(sx + dx * 16, sz + dz * 16);
             let far = dx * dx + dz * dz;
-            if far <= reach * reach && !ground.loose_liquids(origin).is_empty() {
+            let water = |&[x, y, z]: &[i32; 3]| ground.cell(x, y, z).kind == 19;
+            if far <= reach * reach && ground.loose_liquids(origin).iter().any(water) {
                 near.push((far, origin));
             }
         }
@@ -125,7 +126,7 @@ fn generated_flows_settle_at_load() {
     } = settled(&mut t);
     assert!(!flowed.is_empty(), "the sea poured into {origin:?}");
     for &(pos, made, shown) in &flowed {
-        assert_eq!(made.kind, 0, "{pos:?} open in the ground");
+        assert_eq!(made.kind, 0, "{pos:?} open in the ground, {shown:?}");
         assert!([19, 65].contains(&shown.kind), "{pos:?} water: {shown:?}");
     }
     assert!(flowed.iter().any(|(_, _, shown)| shown.kind == 65));

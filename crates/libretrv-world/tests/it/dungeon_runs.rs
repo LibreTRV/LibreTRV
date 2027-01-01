@@ -37,6 +37,18 @@ const TRAPS: [([i32; 3], u16, u32); 7] = [
 /// The room's vanishing block, by its west wall, with no record.
 const VANISHING: [i32; 3] = [0, 1, 4];
 
+/// `content` with no Cursed Skulls in a boss's place, which a spot may draw by its cell.
+fn without_skulls(content: Arc<libretrv_world::WorldContent>) -> Arc<libretrv_world::WorldContent> {
+    use libretrv_world::data::{Data, SkullShares};
+    let mut content = Arc::unwrap_or_clone(content);
+    let none = SkullShares {
+        lair: 0.0,
+        lesser: 0.0,
+    };
+    content.data = Arc::new(Data::clone(&content.data).with_skulls(none));
+    Arc::new(content)
+}
+
 /// A one-room lair in every biome: a 9 * 9 floor, its boss in the middle, two mobs, two
 /// teleporters and its quest portals' spots around it, its [`TRAPS`] with bare records and its
 /// [`VANISHING`].

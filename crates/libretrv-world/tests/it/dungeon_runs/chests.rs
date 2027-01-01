@@ -18,6 +18,7 @@ fn chest_world_of(
     zone: u8,
     kits: fn() -> Kits,
 ) -> (Harness, WorldId, EntityId, (EntityId, [f32; 3]), Instant) {
+    let content = without_skulls(content);
     let mut t = harness_of(Store::open_in_memory().unwrap(), content, kits);
     let zone = ZoneLevel::new(zone).unwrap();
     let world = t.registry.fixed_tier_world(&mut t.store, zone).unwrap();
