@@ -32,37 +32,18 @@ pub struct HeroData {
     /// Each Rally tier's Hero Rally Points, by number: their cells from the Rally's anchor before
     /// any turn.
     pub points: Vec<Vec<[i32; 3]>>,
-    /// Where the Rally stands until fixtures are placed.
-    pub rally: RallySpot,
     /// The least and the most seconds from a batch's roll to each hero's coming.
     pub arrival_s: [i64; 2],
     /// Whether a hero whose stay ended is followed at once by a new one.
     pub refill_after_stay: bool,
 }
 
-/// Where a club world's Rally stands until fixtures are placed.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RallySpot {
-    /// Its anchor from the spawn's cell.
-    pub at: [i32; 3],
-    /// Its quarter turns.
-    #[serde(default)]
-    pub turns: u8,
-    /// Its tier, 1 to 3.
-    pub tier: u8,
-}
-
 impl HeroData {
-    /// The data, checked: three tiers of 1 to [`MAX_POINTS`] points, the spot's tier one of them,
-    /// the arrival's bounds in order.
+    /// The data, checked: three tiers of 1 to [`MAX_POINTS`] points, the arrival's bounds in order.
     pub(crate) fn checked(self) -> Result<Self, String> {
         let points_fit = (self.points.iter()).all(|tier| (1..=MAX_POINTS).contains(&tier.len()));
         if self.points.len() != 3 || !points_fit {
             return Err("heroes.points: three tiers of 1 to 5 points".to_owned());
-        }
-        if !(1..=3).contains(&self.rally.tier) {
-            return Err("heroes.rally.tier: 1 to 3".to_owned());
         }
         if self.arrival_s[0] < 0 || self.arrival_s[0] > self.arrival_s[1] {
             return Err("heroes.arrival_s: the least, then the most".to_owned());
@@ -257,7 +238,8 @@ pub fn yaw(turns: u8) -> f32 {
     f32::from(turns % 4) * std::f32::consts::FRAC_PI_2
 }
 
-/// A Rally of Heroes standing in a loaded club world (`Registry::raise_rally`).
+/// A Rally of Heroes standing in a loaded club world (`Registry::raise_rally`). One that isn't
+/// placed has no points.
 #[derive(Clone, Debug)]
 pub(crate) struct Rally {
     club: ClubId,
@@ -397,30 +379,23 @@ impl Registry {
         else {
             return Vec::new();
         };
-        let spawn = instance.spawn();
         let data = self.content().data.clubs().heroes.clone();
-        let (anchor, turns, tier) = match self.placed_rally(club) {
-            Some((place, tier)) => (
-                BlockPos::new(place.at[0], place.at[1], place.at[2]),
-                place.turns,
-                tier.saturating_add(1),
-            ),
-            None => {
-                let spot = &data.rally;
-                let [sx, sy, sz] = [spawn.x, spawn.y, spawn.z].map(|v| v.floor() as i32);
-                let at = BlockPos::new(sx + spot.at[0], sy + spot.at[1], sz + spot.at[2]);
-                (at, spot.turns, spot.tier)
-            }
-        };
+        let placed = self.placed_rally(club);
+        let [x, y, z] = placed.map_or([0; 3], |(place, _)| place.at);
         let mut rally = Rally {
             club,
-            anchor,
-            turns,
-            tier,
+            anchor: BlockPos::new(x, y, z),
+            turns: placed.map_or(0, |(place, _)| place.turns),
+            tier: placed.map_or(1, |(_, tier)| tier.saturating_add(1)),
             points: BTreeMap::new(),
             heroes: BTreeMap::new(),
         };
         let mut events = Vec::new();
+        if placed.is_none() {
+            // The heroes it held wait for it to stand again.
+            self.rallies.insert(world, rally);
+            return events;
+        }
         let points = data.points_of(rally.tier).len();
         for slot in (0..points).filter_map(|slot| u8::try_from(slot).ok()) {
             let Some(cell) = rally.cell(slot, &data) else {
@@ -529,8 +504,7 @@ impl Registry {
         let content = std::sync::Arc::clone(self.content());
         let data = &content.data.clubs().heroes;
         let held = self.club_heroes(club).unwrap_or_default();
-        let empty: Vec<u8> = (0..data.points_of(tier).len())
-            .filter_map(|slot| u8::try_from(slot).ok())
+        let empty: Vec<u8> = (rally.points.keys().copied())
             .filter(|slot| !held.contains_key(slot))
             .collect();
         let present: BTreeSet<String> = held.values().map(|hero| hero.prefab.clone()).collect();
