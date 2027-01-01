@@ -94,7 +94,7 @@ pub const NEAR_MARGIN: i32 = 64;
 /// The version of how a ground places its dungeons and makes room for them: a change bumps it,
 /// since stored edits sit on the ground it makes. A ground with dungeons names it in its profile
 /// ([`AdventureGround::profile`]).
-pub const PLACING_VERSION: u32 = 15;
+pub const PLACING_VERSION: u32 = 16;
 
 /// The hexes the map's dungeon list covers from the world's load: this many rings around the
 /// spawn's hex. The dungeons past them join it as players come near
@@ -1090,7 +1090,7 @@ impl AdventureGround {
             if !placed.upper() && self.wet(x, z) {
                 return None;
             }
-            placed
+            self.seated(placed)
         };
         let placed = if five_star {
             placed.with_box_record()
@@ -1099,6 +1099,66 @@ impl AdventureGround {
         };
         self.in_square(&placed).ok()?;
         Some(placed)
+    }
+
+    /// `placed`, a large dungeon on its ground, at the height that the official rule gives it in an
+    /// official land ([`data::LargeSeat`]), where it stands there within the world's height.
+    fn seated(&self, placed: PlacedDungeon) -> PlacedDungeon {
+        let [x, _, z] = placed.origin;
+        let zone = self.natural_at(x, z).zone;
+        if zone.is_none_or(|zone| !self.shapes[zone].formula) {
+            return placed;
+        }
+        let seat = &Data::builtin().tuning().large_seat;
+        let folder = placed.kit.folder.as_str();
+        let of = |names: &[String]| names.iter().any(|name| folder.starts_with(name.as_str()));
+        let given = |heights: &BTreeMap<String, i32>| {
+            let mut named = heights.iter();
+            named.find_map(|(name, &y)| folder.starts_with(name.as_str()).then_some(y))
+        };
+        if let Some(plug_y) = given(&seat.hung) {
+            return placed.at_height(plug_y);
+        }
+        let corners = of(&seat.corners);
+        let upper = placed.upper() && !corners;
+        let read = |points: [[i32; 2]; 4]| {
+            points.map(|[dx, dz]| {
+                let (x, z) = (x + seat.ring * dx, z + seat.ring * dz);
+                let levels = self.levels_planned(x, z);
+                let ground = on_level(levels, upper).unwrap_or(levels.base);
+                let liquid = self.liquid_top(x, z).map_or(ground, |(top, _)| top);
+                ground.max(liquid)
+            })
+        };
+        let steps = |heights: &[i32; 4]| -> i32 {
+            (0..4)
+                .map(|k| (heights[k] - heights[(k + 1) % 4]).abs())
+                .sum()
+        };
+        let mut ring = read([[1, 1], [1, -1], [-1, -1], [-1, 1]]);
+        if !corners {
+            let sides = read([[1, 0], [0, -1], [-1, 0], [0, 1]]);
+            if steps(&sides) < steps(&ring) {
+                ring = sides;
+            }
+        }
+        let lowest = ring.into_iter().min().unwrap_or(placed.floor());
+        let most = if of(&seat.free) { i32::MAX } else { seat.most };
+        let floor = lowest.min(most).max(given(&seat.least).unwrap_or(0));
+        let around = self.levels_around(&placed);
+        let step = (around.into_iter())
+            .filter_map(|levels| on_level(levels, upper))
+            .map(|height| (height - floor).abs())
+            .max();
+        let ramp = (step.unwrap_or(0) / 2).clamp(FLOOR_RAMP, FLOOR_RAMP_MOST);
+        let seated = (placed.clone().on_level(upper))
+            .with_floor(floor)
+            .with_ramp(ramp);
+        if self.in_height(&seated).is_ok() {
+            seated
+        } else {
+            placed
+        }
     }
 
     /// Whether `placed` is on the sea: half or more of the points around its footprints

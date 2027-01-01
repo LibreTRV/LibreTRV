@@ -88,6 +88,20 @@ dungeons:
   cells_budget: 8000000       # the rows of its placed dungeons' cells a ground keeps, 8 bytes for each stretch of alike cells in a block column; those asked for in the last 10 s stay past it
   skull_reach: 3              # a wave's mobs stand on the free cells this many blocks or fewer around its totem, as shadow_tower.yaml's wave_reach
 
+# How high a large dungeon stands in an official land, by the official rule (Mi's outline, "Big dungeons", 490 of 496
+# right): the ground is read `ring` blocks from its middle, water counted, at the four corners and on the four sides. Of
+# the two, the one with fewer steps along it counts, the corners in a tie, and the floor lies at its lowest ground, at
+# `most` at most. `corners` names the kits' folders that always take the corners, on the lower of two levels; `least` is
+# those the floor lies no lower under; `free` those that `most` doesn't hold; `hung` those whose plug hangs at a height
+# of its own. A folder's start stands for all of it.
+large_seat:
+  ring: 32
+  most: 104
+  corners: [dino_, giantlands/larvaeparty]
+  least: {giantlands/larvaeparty: 51}
+  free: [spires_, fae_twocastle]
+  hung: {giantlands/supplyship: 105}
+
 # A Sky Realm lair's Dark Heart (libretrv_world::dark_hearts): the prism quest the Loot key or a hit starts.
 dark_heart:
   last_ms: 45000              # its prisms stand this long, then it ends

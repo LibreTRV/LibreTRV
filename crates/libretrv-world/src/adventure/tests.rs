@@ -2428,11 +2428,22 @@ fn hex_places_dungeon_and_lairs() {
     assert!(near_plug(&found) > 0);
 }
 
-/// `g` with a made-up large dungeon in every hex of `biome`'s zones, and those within the map's
-/// rings that stand on the sea (`AdventureGround::on_the_sea`).
+/// [`larges_of`] those that stand on the sea (`AdventureGround::on_the_sea`).
 fn ships_on_the_sea(
     g: AdventureGround,
     biome: Biome,
+) -> (AdventureGround, Vec<Arc<crate::dungeons::PlacedDungeon>>) {
+    let (g, mut ships) = larges_of(g, biome, "ship");
+    ships.retain(|ship| g.on_the_sea(ship));
+    (g, ships)
+}
+
+/// `g` with a made-up large dungeon of the folder `folder` in every hex of `biome`'s zones, and
+/// those within the map's rings.
+fn larges_of(
+    g: AdventureGround,
+    biome: Biome,
+    folder: &str,
 ) -> (AdventureGround, Vec<Arc<crate::dungeons::PlacedDungeon>>) {
     use crate::data::{DungeonRow, SkullShares};
     use crate::dungeons::Kits;
@@ -2443,6 +2454,7 @@ fn ships_on_the_sea(
     let rooms = made_up_kits();
     let mut ship = Kit::clone(&rooms.list()[0]);
     (ship.name, ship.kind) = ("ship".into(), KitKind::Dungeon);
+    ship.folder = folder.to_owned();
     let kits = Kits::with_biomes(vec![(ship, vec![biome])], Arc::clone(rooms.source()));
     let g = g.with_dungeons(kits).with_placing(|rows, _| {
         let row = DungeonRow {
@@ -2464,9 +2476,58 @@ fn ships_on_the_sea(
     let ships: Vec<_> = rings
         .filter(|&hex| (g.zone_of(hex)).is_some_and(|zone| g.recipe().zones[zone].biome == biome))
         .flat_map(|hex| g.dungeons_of(hex).to_vec())
-        .filter(|ship| g.on_the_sea(ship))
+        .filter(|dungeon| dungeon.kit.name == "ship")
         .collect();
     (g, ships)
+}
+
+/// A large dungeon of an official land has its floor at the lowest of four points 32 blocks from
+/// its middle: the corners or the sides, whichever steps less from one to the next, and y 104 at
+/// most, so its plug stands at 105. A spire's goes as high as its ground.
+#[test]
+fn large_dungeons_take_the_official_seat() {
+    let (mut low, mut capped, mut sides) = (0, 0, 0);
+    for (tier, biome, folder) in [
+        (3, Biome::Highlands, "castle"),
+        (8, Biome::Dragon, "dragontemple"),
+        (9, Biome::Spires, "spires_market"),
+        (9, Biome::Dino, "dino_rock"),
+        (5, Biome::Tundra, "ice"),
+        (1, Biome::Tundra, "ice"),
+    ] {
+        let (g, larges) = larges_of(ground(tier, 77), biome, folder);
+        for large in larges {
+            let [x, y, z] = large.origin;
+            let read = |points: [[i32; 2]; 4]| {
+                points.map(|[dx, dz]| {
+                    let (x, z) = (x + 32 * dx, z + 32 * dz);
+                    let water = g.liquid_top(x, z).map_or(0, |(top, _)| top);
+                    g.levels_planned(x, z).base.max(water)
+                })
+            };
+            let steps = |h: [i32; 4]| (0..4).map(|k| (h[k] - h[(k + 1) % 4]).abs()).sum::<i32>();
+            let corners = read([[1, 1], [1, -1], [-1, -1], [-1, 1]]);
+            let side = read([[1, 0], [0, -1], [-1, 0], [0, 1]]);
+            let by_sides = steps(side) < steps(corners) && biome != Biome::Dino;
+            let lowest = *(if by_sides { side } else { corners })
+                .iter()
+                .min()
+                .unwrap();
+            let floor = if biome == Biome::Spires {
+                lowest
+            } else {
+                lowest.min(104)
+            };
+            assert_eq!(y, floor + 1, "{biome} at ({x}, {z})");
+            low += 1;
+            sides += usize::from(by_sides);
+            capped += usize::from(floor < lowest);
+        }
+    }
+    assert!(
+        low > 60 && capped > 3 && sides > 15,
+        "{low} {capped} {sides}"
+    );
 }
 
 #[test]

@@ -1152,6 +1152,18 @@ pub struct Dungeons {
     pub skull_reach: i32,
 }
 
+/// How high a large dungeon stands in an official land (tuning.yaml's `large_seat`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LargeSeat {
+    pub ring: i32,
+    pub most: i32,
+    pub corners: Vec<String>,
+    pub least: BTreeMap<String, i32>,
+    pub free: Vec<String>,
+    pub hung: BTreeMap<String, i32>,
+}
+
 /// Hits and health (tuning.yaml's `combat`).
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1569,6 +1581,7 @@ pub struct Tuning {
     pub world: WorldMobs,
     pub spawner: Spawner,
     pub dungeons: Dungeons,
+    pub large_seat: LargeSeat,
     pub combat: Combat,
     pub player: Player,
     pub allies: Allies,

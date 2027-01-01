@@ -1373,10 +1373,13 @@ impl PlacedDungeon {
     /// This dungeon standing on its ground's upper level ([`PlacedDungeon::upper`]).
     #[must_use]
     pub(crate) fn on_upper(self) -> Self {
-        Self {
-            upper: true,
-            ..self
-        }
+        self.on_level(true)
+    }
+
+    /// This dungeon standing on its ground's upper level (`upper`) or on the lower one.
+    #[must_use]
+    pub(crate) fn on_level(self, upper: bool) -> Self {
+        Self { upper, ..self }
     }
 
     /// Whether its kit is a five-star dungeon's: a piece holds the master quest's tag
