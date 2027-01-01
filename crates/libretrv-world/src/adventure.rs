@@ -2228,14 +2228,22 @@ impl AdventureGround {
         }
         let origin = column_origin(x, z);
         let weights = tile.weights(|| Weights::of(self, sites, origin));
-        // No formula reads how far inside its land a column lies.
+        // Each ground's field once: two cells of a land share it.
+        let mut fields = [(None, 0.0); NEIGHBOURHOOD];
+        let mut known = 0;
         let field = |zone: Option<usize>| {
+            if let Some(&(_, field)) = fields[..known].iter().find(|(of, _)| *of == zone) {
+                return field;
+            }
+            // No formula reads how far inside its land a column lies.
             let inner = if formula(zone) {
                 f64::INFINITY
             } else {
                 inner(&Self::near(sites, x, z), zone)
             };
-            self.field(zone, x, z, inner)
+            fields[known] = (zone, self.field(zone, x, z, inner));
+            known += 1;
+            fields[known - 1].1
         };
         let official = weights.blend([x - origin[0], z - origin[1]], zone, field, formula);
         if official.other <= 0.0 {

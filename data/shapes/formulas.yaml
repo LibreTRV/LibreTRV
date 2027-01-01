@@ -12,7 +12,7 @@
 #   flow: [octaves, x, z]    simplex noise with turned gradients
 #   cell: [x, z]             half the distance to the nearest of scattered points
 #   cell2d: [x, z]           the squared distance to the nearest of one point a box
-# The curves are the exe's: smoothstep, smoothstep2x, smoothtwostep, smoothtwostep2x, log, !pow p, !mirrorcurve p.
+# The curves are the exe's: smoothstep, smoothstep2x, smoothtwostep, log and !mirrorcurve p.
 #
 # `shifted` are the layers that each world moves by an offset of its own: the ground (a sum) and the mesa, a second surface
 # stretched away from `pivot` until its high parts break through (pivot + 115/41 (surface - pivot) push^3).

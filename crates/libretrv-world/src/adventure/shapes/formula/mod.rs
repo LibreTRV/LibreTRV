@@ -272,7 +272,7 @@ impl Shape for Land {
         self.field(x, z, 0.0)
     }
 
-    /// Dunes and pits have walls.
+    /// Dunes have walls.
     #[cfg(test)]
     fn stepped(&self) -> bool {
         self.sand.is_some()

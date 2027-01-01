@@ -387,9 +387,9 @@ pub(crate) fn cellular3(a: f32, b: f32) -> f32 {
     (worley::nearest_distance([a.into(), b.into(), 0.0], 0) * 0.5) as f32
 }
 
-/// The `sampler` node's ramps (`KRampShape`, `FUN_140905fa0`): how a noise moved to 0..1 is bent.
-/// An input past the ends runs on along its curve; only the mirrored curve holds both ends, and the
-/// logarithm the low one. The power takes none under 0.
+/// The `sampler` node's ramps (`KRampShape`, `FUN_140905fa0`) that the lands use: how a noise moved
+/// to 0..1 is bent. An input past the ends runs on along its curve; only the mirrored curve holds
+/// both ends, and the logarithm the low one.
 #[derive(Debug, Clone, Copy, PartialEq, Default, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Curve {
@@ -399,9 +399,7 @@ pub(crate) enum Curve {
     Smoothstep2x,
     /// The smoothstep over each half of 0..1.
     SmoothTwoStep,
-    SmoothTwoStep2x,
     Log,
-    Pow(f32),
     #[serde(rename = "mirrorcurve")]
     Mirror(f32),
 }
@@ -418,9 +416,7 @@ impl Curve {
                 let v = (3.0 - (u + u)) * (u * u);
                 (if high { v + 1.0 } else { v }) * 0.5
             }
-            Self::SmoothTwoStep2x => smooth_two_step_2x(t),
             Self::Log => lnf((if t > 0.0 { t } else { 0.0 }) * LOG + 1.0),
-            Self::Pow(power) => powf(t, power),
             Self::Mirror(power) => {
                 if t > 0.5 {
                     1.0 - powf(clamp01((1.0 - t) + (1.0 - t)), power) * 0.5
@@ -742,10 +738,9 @@ mod tests {
             Curve::Smoothstep,
             Curve::Smoothstep2x,
             Curve::SmoothTwoStep,
-            Curve::SmoothTwoStep2x,
             Curve::Mirror(8.0),
         ];
-        for curve in halved.into_iter().chain([Curve::Log, Curve::Pow(2.0)]) {
+        for curve in halved.into_iter().chain([Curve::Log]) {
             assert_eq!(curve.at(0.0), 0.0, "{curve:?}");
             assert!((curve.at(1.0) - 1.0).abs() < 1e-6, "{curve:?}");
         }
