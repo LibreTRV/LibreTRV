@@ -1,5 +1,8 @@
 //! Two-headed dragons and conveyances.
 
+use libretrv_world::worlds::TierWorld;
+use libretrv_world::{AdventureGround, ShellTemplate};
+
 use super::*;
 
 /// A made-up launcher of [`wearing_bullet`] at 12 blocks a second under gravity -10, a 0.5 s
@@ -457,10 +460,15 @@ fn conveyance_moves_as_ridden() {
     let seat = Seat::Puppet { visible: true };
     let (mut to_alice, _) = f.join_seat(1, alice, 41, seat);
     let (mut to_bob, _) = f.join_seat(2, bob, 42, seat);
-    // Above the Sea of Regret past the world's edge, in its top cell, a layer down, back up, out.
+    // Above the Lost Isles' sea, in its top cell, a layer down, back up, out.
+    let ground = AdventureGround::new(TierWorld::new(level, 5), ShellTemplate::blank()).unwrap();
+    let (x, z) = (-32..32)
+        .flat_map(|i| (-32..32).map(move |j| (64 * i, 64 * j)))
+        .find(|&(x, z)| ground.water_top(x, z) == SEA_LEVEL && ground.height(x, z) < SEA_LEVEL - 4)
+        .expect("a sea");
     let sea_level = SEA_LEVEL as f32;
     for y in [3.0, 0.4, -0.6, 0.4, 2.0] {
-        f.moved(1, [7_000.5, sea_level + y, 40.5]);
+        f.moved(1, [x as f32 + 0.5, sea_level + y, z as f32 + 0.5]);
     }
     for told in [drain(&mut to_alice), drain(&mut to_bob)] {
         let field = |state: &ComponentView<'_>, num| match state.get(0, num) {
