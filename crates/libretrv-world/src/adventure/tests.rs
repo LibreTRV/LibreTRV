@@ -356,11 +356,27 @@ fn seas_lie_on_their_floors() {
     assert_eq!(g.recipe().zones[zone].role, ZoneRole::Edge);
     let height = g.height(x, z);
     assert!(height < SEA_LEVEL - 4, "{height}");
+    // The Sea of Regret: a bare floor under harmful water.
+    assert_eq!(g.cell(x, height, z), Biome::Sea.row().ground.stone);
+    for y in height + 1..=SEA_LEVEL {
+        assert_eq!(
+            g.cell(x, y, z),
+            LiquidKind::Painwater.cell(SEA_LEVEL - y),
+            "{y}"
+        );
+    }
+    assert_eq!(g.cell(x, SEA_LEVEL + 1, z), AIR_CELL);
+    // Of plain water the light fades 4 a block from 11 at the top, the install's deep water (value
+    // 16) under the top cell: the Lost Isles'.
+    let g = ground(3, 77);
+    let isles = columns_of(&g, Biome::Isles.name(), 20_000);
+    let &(x, z) = (isles.iter())
+        .find(|&&(x, z)| g.height(x, z) < SEA_LEVEL - 4)
+        .expect("a sea of the Lost Isles");
+    let height = g.height(x, z);
+    assert!(height < SEA_LEVEL - 4, "{height}");
     assert_eq!(g.cell(x, height, z), SAND);
     assert_eq!(g.cell(x, height - 1, z), SAND);
-    assert_eq!(g.cell(x, height - 2, z), Biome::Sea.row().ground.stone);
-    // Water up to the sea level, its light fading 4 a block from 11 at the top, the install's
-    // deep water (value 16) under the top cell.
     assert_eq!(g.cell(x, SEA_LEVEL, z), water(0));
     assert_eq!((water(0).data, water(0).light), (0, 11));
     assert_eq!(g.cell(x, SEA_LEVEL - 1, z).light, 7);
@@ -370,7 +386,6 @@ fn seas_lie_on_their_floors() {
         let cell = g.cell(x, y, z);
         assert_eq!((cell.kind, cell.data), (WATER_KIND, 16), "{y}");
     }
-    assert_eq!(g.cell(x, SEA_LEVEL + 1, z), AIR_CELL);
 }
 
 /// Block columns of `g`'s zones whose row is `row`, 3 blocks apart within 48 of their hexes'

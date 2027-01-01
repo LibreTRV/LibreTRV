@@ -292,3 +292,22 @@ lands:
     shifted: !sum
       - 5
       - *jungle
+
+  # Lost Isles: a deep sea floor with shelves, and flat islands over it.
+  pirate01:
+    standing: {liquid: water, level: 60}
+    shifted: !highest
+      - !mesa
+        pivot: 10.5
+        surface: {noise: [2, 50, 50], to: [13.52, 13.9], curve: !mirrorcurve 2}
+        push: {noise: [2, 200, 140], to: [-0.1, 1.55], curve: !mirrorcurve 30}
+        least: 1
+      - !sum
+        - {noise: [2, 450, 480], to: [16.6, 63.5], curve: !island 0.65}
+        - {noise: [1, 100, 120], to: [0, 0.531], curve: !mirrorcurve 12}
+
+  # Sea of Regret: a deep floor of bare stone under harmful water.
+  endoftheworld:
+    bare: true
+    standing: {liquid: painwater, level: 60}
+    shifted: {noise: [2, 600, 600], to: [4.6, 21]}

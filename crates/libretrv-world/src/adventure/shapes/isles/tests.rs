@@ -2,36 +2,16 @@
 //! distributions its fixture keeps (tests/fixtures/biome_acceptance/isles.yaml), and the sea held
 //! at its coasts.
 
-use super::Isles;
+use crate::adventure::shapes::GroundCtx;
 use crate::adventure::shapes::harness::fixture::PathRows;
-use crate::adventure::shapes::harness::metrics::{self, Metrics};
+use crate::adventure::shapes::harness::metrics::Metrics;
 use crate::adventure::shapes::harness::sample::{BLOCK_COLUMNS, Run, Sample, World};
 use crate::adventure::shapes::harness::{self, Extra};
-use crate::adventure::shapes::{Build, Family, GroundCtx, data};
 use crate::adventure::tests::ground;
-use crate::adventure::{AdventureGround, SAND, SEA_LEVEL, water};
+use crate::adventure::{SAND, SEA_LEVEL, water};
 use crate::block_kinds;
 use crate::worlds::Biome;
 use crate::zones::Hex;
-
-/// The isles' shape of the zone `zone` of `g`, as its ground built it.
-fn isles_of(g: &AdventureGround, zone: usize) -> Isles {
-    let file = data::file(Family::Isles);
-    let key = if g.recipe().zones[zone].official.is_some() {
-        "pirate01"
-    } else {
-        "pirate"
-    };
-    let build = Build {
-        key,
-        row: &file.rows[key],
-        shared: file.shared.as_ref(),
-        biome: Biome::Isles.row(),
-        seeds: g.shapes[zone].seeds,
-        floor_capped: false,
-    };
-    Isles::new(&build).expect("the isles' row builds")
-}
 
 /// The kinds the toolkit leaves out of the ground: glass, trees, prefabs, glows, updrafts.
 const DROP: [u16; 7] = [18, 21, 23, 54, 55, 56, 159];
@@ -78,7 +58,7 @@ impl<'a> Read<'a> {
     }
 }
 
-/// The isles' Extra: the per-column rules and the survey's derived distributions.
+/// The isles' Extra: the per-column rules.
 struct Lost;
 
 /// The counts of one world.
@@ -88,13 +68,8 @@ struct Tally {
     ruled: u64,
     wet: u64,
     sea_top: u64,
-    open: u64,
-    open_floor: u64,
     far: u64,
     far_high: u64,
-    natural: u64,
-    at_19: u64,
-    shelf: [u64; 4],
 }
 
 impl Tally {
@@ -103,22 +78,14 @@ impl Tally {
         self.ruled += other.ruled;
         self.wet += other.wet;
         self.sea_top += other.sea_top;
-        self.open += other.open;
-        self.open_floor += other.open_floor;
         self.far += other.far;
         self.far_high += other.far_high;
-        self.natural += other.natural;
-        self.at_19 += other.at_19;
-        for (sum, n) in self.shelf.iter_mut().zip(other.shelf) {
-            *sum += n;
-        }
     }
 
     /// The counts of `world`'s sample, `far` how far from other zones a top over 64 counts.
     fn of(world: &World, far: f64) -> Self {
         let g = &world.ground;
         let mut tally = Self::default();
-        let mut shapes: Vec<(usize, Isles)> = Vec::new();
         for column in &world.columns {
             for i in 0..BLOCK_COLUMNS {
                 if !column.own[i] {
@@ -128,9 +95,6 @@ impl Tally {
                 let Some(zone) = g.zone_at(x, z) else {
                     continue;
                 };
-                if !shapes.iter().any(|(of, _)| *of == zone) {
-                    shapes.push((zone, isles_of(g, zone)));
-                }
                 let read = Read::of(column.runs(i));
                 let Some(top) = read.top() else {
                     continue;
@@ -142,22 +106,9 @@ impl Tally {
                     tally.sea_top += u64::from(liquid == SEA_LEVEL);
                 }
                 let border = GroundCtx::new(g, Some(zone)).borders(x, z).warped_zone;
-                let isles = shapes.iter().find(|(of, _)| *of == zone).map(|(_, s)| s);
-                let island = isles.and_then(|isles| isles.islands.height(x, z));
                 if border >= far {
                     tally.far += 1;
                     tally.far_high += u64::from(top > 64);
-                    if island.is_none() {
-                        tally.open += 1;
-                        tally.open_floor += u64::from((18..=46).contains(&top));
-                    }
-                }
-                tally.natural += 1;
-                tally.at_19 += u64::from(top == 19);
-                if let Ok(at) = usize::try_from(top - 42)
-                    && let Some(n) = tally.shelf.get_mut(at)
-                {
-                    *n += 1;
                 }
             }
         }
@@ -202,42 +153,10 @@ impl Extra for Lost {
             }
         });
         let pct = |n: u64, of: u64| 100.0 * n as f64 / of.max(1) as f64;
-        let generic = metrics::ground(&sample.columns());
-        let pick = |name: &str, at: &[usize]| -> Vec<f64> {
-            let all = generic.get(name).unwrap_or(&[]);
-            at.iter().filter_map(|&i| all.get(i).copied()).collect()
-        };
         let mut m = Metrics::default();
         m.set("stack_rule_pct", [pct(tally.ruled, tally.columns)]);
         m.set("sea_top_pct", [pct(tally.sea_top, tally.wet)]);
-        m.set("open_sea_floor_pct", [pct(tally.open_floor, tally.open)]);
         m.set("top_over_64_pct", [pct(tally.far_high, tally.far)]);
-        let shelf: u64 = tally.shelf.iter().sum();
-        m.set(
-            "floor_levels",
-            [pct(tally.at_19, tally.natural), pct(shelf, tally.natural)],
-        );
-        m.set("shelf_split", tally.shelf.map(|n| pct(n, shelf)).to_vec());
-        m.set(
-            "surface_q_10_25_50_75_90",
-            pick("surface_q", &[3, 4, 5, 6, 7]),
-        );
-        // The 8-block bins 16-23, 24-39, 40-47, 56-63 and 64 up.
-        let hist = generic.get("surface_hist8").unwrap_or(&[]);
-        let bins = |from: usize, to: usize| hist.get(from..to).map_or(0.0, |b| b.iter().sum());
-        m.set(
-            "surface_hist8_groups",
-            [
-                bins(2, 3),
-                bins(3, 5),
-                bins(5, 6),
-                bins(7, 8),
-                bins(8, hist.len()),
-            ],
-        );
-        m.set("water_depth_q_50_90", pick("water_depth_q", &[5, 7]));
-        m.set("slope_bins_0_1_2_9", pick("slope_bins", &[0, 1, 2, 6]));
-        m.set("autocorr_16_64", pick("autocorr", &[7, 11]));
         m
     }
 }

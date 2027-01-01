@@ -1115,14 +1115,17 @@ impl AdventureGround {
 
     /// Whether the natural ground of the block column `(x, z)` lies under the sea: the water a
     /// flooding zone holds up to the ground's sea level ([`AdventureGround::sea_level`],
-    /// `AdventureGround::water_of`), not a lake's or a shape's liquid.
+    /// `AdventureGround::water_of`), not a lake's or another shape's liquid.
     pub(crate) fn under_sea(&self, x: i32, z: i32) -> bool {
         let natural = self.natural_at(x, z);
         let level = self.sea_level();
         natural.height < level
             && match natural.wet.liquid {
                 None => self.water_of(natural.zone, natural.wet) == level,
-                Some(liquid) => self.sea.is_some() && liquid == (level, self.sea_kind()),
+                Some(liquid) => {
+                    let floods = (natural.zone).is_none_or(|zone| self.shapes[zone].floods);
+                    (self.sea.is_some() || floods) && liquid == (level, self.sea_kind())
+                }
             }
     }
 
