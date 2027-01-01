@@ -670,7 +670,7 @@ mod tests {
     #[test]
     fn built_ground_never_moves() {
         const BEGINNING: &str = "";
-        const GROUNDS: [(&str, u64); 9] = [
+        const GROUNDS: [(&str, u64); 23] = [
             (BEGINNING, 0x46B5_280B_7257_6019),
             ("highlands", 0xAD47_973A_0D48_A3F0),
             ("undead#2", 0x5D97_74B5_F05E_12E9),
@@ -680,6 +680,20 @@ mod tests {
             ("tundra01#2", 0xADAE_5F25_ACA7_1929),
             ("peaceful_plains#2", 0xA22B_D423_9DA6_62DD),
             ("parkinglot#2", 0x539B_B151_EE25_81D4),
+            ("faewilds", 0x6587_4940_DF6A_8EED),
+            ("faewilds#2", 0x641C_023E_EC05_6068),
+            ("spires", 0xB74D_BB1E_8285_28E4),
+            ("neoncity", 0x7BDB_F351_C124_51D9),
+            ("highlands_fjord#2", 0xD276_F050_3501_031B),
+            ("candy", 0x0004_9B01_CF91_CB34),
+            ("dragon_volcanicfields", 0x69AE_B998_43AC_D54F),
+            ("dragon_volcanicfields#2", 0x734A_C677_AB79_5414),
+            ("giantlands", 0xC56D_FEB7_1D47_D3F0),
+            ("isletreasure", 0x233C_7230_DEC0_D408),
+            ("isletreasure#2", 0x3B43_916B_E9F4_83A0),
+            ("dino_forest#2", 0x4348_58CA_8EC9_14AB),
+            ("dino_swamp", 0xA6C3_8B9A_A2EC_7C00),
+            ("seaofregret", 0x46B5_280B_7257_6019),
         ];
         let data = crate::data::Data::builtin().clubs();
         let mut moved = Vec::new();
