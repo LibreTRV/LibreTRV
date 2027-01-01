@@ -5,7 +5,7 @@
 
 use std::collections::BTreeSet;
 
-use super::{Giantlands, helix};
+use super::Giantlands;
 use crate::adventure::shapes::harness::fixture::PathRows;
 use crate::adventure::shapes::harness::metrics::{self, Metrics};
 use crate::adventure::shapes::harness::sample::{BLOCK_COLUMNS, Run, Sample, World};
@@ -38,8 +38,8 @@ fn uplands(g: &AdventureGround, x: i32, z: i32) -> bool {
 
 /// Whether the block column `(x, z)` lies in a ramp's disc.
 fn in_disc(g: &AdventureGround, x: i32, z: i32) -> bool {
-    let ctx = GroundCtx::new(g, g.zone_at(x, z));
-    helix::helix_at(&ctx, x, z).is_some_and(|helix| helix.disc(x, z))
+    let zone = g.zone_at(x, z);
+    (g.shape_of(zone)).reserved(&GroundCtx::new(g, zone), [x, z], [x, z])
 }
 
 /// Whether the block column `(x, z)` is one the quick rows leave out: in a ramp's disc or on the
@@ -263,20 +263,24 @@ fn arrival_has_own_plate() {
             floor: 60,
         })
     };
-    assert_eq!(shape.plate(3, None), Some((126, 128)), "the natural plate");
-    assert_eq!(shape.plate(0, None), None);
     assert_eq!(
-        shape.plate(3, pad(1.0)),
+        shape.slab.plate(3, None),
+        Some((126, 128)),
+        "the natural plate"
+    );
+    assert_eq!(shape.slab.plate(0, None), None);
+    assert_eq!(
+        shape.slab.plate(3, pad(1.0)),
         Some((125, 132)),
         "on the footprint"
     );
-    assert_eq!(shape.plate(0, pad(1.0)), Some((125, 132)));
+    assert_eq!(shape.slab.plate(0, pad(1.0)), Some((125, 132)));
     assert_eq!(
-        shape.plate(3, pad(0.5)),
+        shape.slab.plate(3, pad(0.5)),
         Some((125, 130)),
         "halfway: 6 thick"
     );
-    assert_eq!(shape.plate(0, pad(0.05)), None, "the ramp's end");
+    assert_eq!(shape.slab.plate(0, pad(0.05)), None, "the ramp's end");
 }
 
 #[test]
@@ -670,8 +674,6 @@ impl Extra for Uplands {
         let edge = tally.edge.map(|(sum, n)| sum as f64 / n.max(1) as f64);
         m.set("edge_profile_t", edge.to_vec());
         m.set("gap_bins_32_64", pick("gap_bins", &[5, 6]));
-        m.set("slope_bins_0_1_32", pick("slope_bins", &[0, 1, 8]));
-        m.set("surface_q_10_50_90", pick("surface_q", &[3, 5, 7]));
         m
     }
 }

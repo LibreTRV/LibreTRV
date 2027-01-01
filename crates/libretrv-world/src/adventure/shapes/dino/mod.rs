@@ -1,7 +1,7 @@
 //! The dino family's shape: the Jurassic Jungle (biome/dinosaur_swamp_01, the swamp;
 //! biome/dinosaur_forest_01, the Primal Preserve).
 
-mod canopy;
+pub(super) mod canopy;
 mod level;
 #[cfg(test)]
 mod tests;
@@ -52,6 +52,14 @@ pub(super) fn build(build: &Build) -> Result<Arc<dyn Shape>, String> {
     }
 }
 
+/// The canopy over the land `build`, if it has one.
+pub(super) fn canopy(build: &Build) -> Result<Option<Canopy>, String> {
+    let params: Params = build.row.params()?;
+    (params.canopy)
+        .map(|row| Canopy::new(row, build.seeds.key))
+        .transpose()
+}
+
 /// A Jurassic Jungle path's ground.
 #[derive(Debug)]
 struct Dino {
@@ -86,9 +94,7 @@ impl Dino {
             base: params.base,
             fade: params.fade,
             water: params.water,
-            canopy: (params.canopy)
-                .map(|row| Canopy::new(row, build.seeds.key))
-                .transpose()?,
+            canopy: canopy(build)?,
             surface: ground.surface,
             soil: ground.soil,
             stone: ground.stone,

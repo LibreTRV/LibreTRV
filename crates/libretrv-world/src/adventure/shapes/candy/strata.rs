@@ -46,8 +46,8 @@ fn banded<const M: i32, const K: i32>(height: i32, y: i32) -> Cell {
 }
 
 /// How far a column's ground height may lie from its top, below and above: a frosted column's
-/// ground is one under its frosting, an open lake's up to 15 over its bed.
-pub(super) const OFFSETS: std::ops::RangeInclusive<i32> = -1..=15;
+/// ground is one under its frosting, an open lake's up to 27 over its bed.
+pub(super) const OFFSETS: std::ops::RangeInclusive<i32> = -1..=27;
 
 macro_rules! offsets {
     ($m:literal: $($k:literal)*) => {
@@ -56,8 +56,12 @@ macro_rules! offsets {
 }
 
 /// The strata by divisor 2 and 10, at each offset of [`OFFSETS`].
-static HALVES: [Strata; 17] = offsets!(2: -1 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15);
-static TENTHS: [Strata; 17] = offsets!(10: -1 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15);
+static HALVES: [Strata; 29] = offsets!(
+    2: -1 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27
+);
+static TENTHS: [Strata; 29] = offsets!(
+    10: -1 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27
+);
 
 /// The bands' step: one block for every 2 or every 10 blocks of the ground's height.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]

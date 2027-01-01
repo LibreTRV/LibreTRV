@@ -11,7 +11,7 @@ const EDGES: u64 = 0x0E0_C1A7_0001;
 /// The channels (data/shapes/neon.yaml `channels`).
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Channels {
+pub(in crate::adventure::shapes) struct Channels {
     /// The lattice's period in sixteenths of a block.
     period: i64,
     /// The band of each period that lies on a line, in sixteenths: `16 c mod period` in it.
@@ -30,7 +30,7 @@ enum Edge {
 
 impl Channels {
     /// Whether the block column `(x, z)` holds still plasma.
-    pub(super) fn wet(&self, x: i32, z: i32) -> bool {
+    pub(in crate::adventure::shapes) fn wet(&self, x: i32, z: i32) -> bool {
         match (self.line(x), self.line(z)) {
             (Some(i), None) => self.edge_on(Edge::AlongZ {
                 line: i,

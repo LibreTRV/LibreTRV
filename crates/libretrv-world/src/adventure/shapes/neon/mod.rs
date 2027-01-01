@@ -2,7 +2,7 @@
 //! (biome/neoncity01: its Data Spires, Luminopolis and starting zones, which share one ground; and
 //! trvd's own recipes' neoncity). Not rolling ground: a city grid stamped on flat ground.
 
-mod channels;
+pub(super) mod channels;
 mod city;
 #[cfg(test)]
 mod tests;
@@ -40,6 +40,12 @@ struct Params {
     plots: Plots,
     blocks: Blocks,
     channels: Channels,
+}
+
+/// Where the streets of the land `build` run.
+pub(super) fn streets(build: &Build) -> Result<Channels, String> {
+    let params: Params = build.row.params()?;
+    Ok(params.channels)
 }
 
 /// The shape: Neon City's ground.

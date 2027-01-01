@@ -65,6 +65,53 @@ pub(super) fn build(build: &Build) -> Result<Arc<dyn Shape>, String> {
     Ok(Arc::new(candy))
 }
 
+/// What lies in and on the land `build` whatever its height: its strata and its frosting.
+#[derive(Debug)]
+pub(super) struct Dress {
+    divisor: Divisor,
+    frosting: Option<Frosting>,
+    seed: u64,
+    grass: Cell,
+    dirt: Cell,
+}
+
+impl Dress {
+    pub(super) fn new(build: &Build) -> Result<Self, String> {
+        let params: Params<serde_norway::Value> = build.row.params()?;
+        let cells = &build.biome.ground;
+        Ok(Self {
+            divisor: params.strata,
+            frosting: params.frosting,
+            seed: build.seeds.key,
+            grass: cells.surface,
+            dirt: cells.soil,
+        })
+    }
+
+    /// Whether frosting lies on the grass at `height` of the block column `(x, z)`.
+    pub(super) fn frosted(&self, x: i32, z: i32, height: i32) -> bool {
+        (self.frosting).is_some_and(|frosting| frosting.on(self.seed, x, z, height))
+    }
+
+    /// Dresses the `layers` of a column cut down by `cut` blocks, or the frosting over its grass
+    /// where it is `frosted`.
+    pub(super) fn over(&self, layers: &mut Layers, cut: i32, frosted: bool) {
+        if frosted {
+            let soil = layers.soil_depth;
+            layers.surface = strata::colour(FROST);
+            layers.soil = self.grass;
+            layers.soil_depth = 2;
+            layers.alt[0] = Some(AltStone {
+                from_depth: 2,
+                to_depth: soil,
+                cell: self.dirt,
+            });
+        }
+        let over = if frosted { -1 } else { cut };
+        layers.strata = Some(strata::of(self.divisor, over.min(*strata::OFFSETS.end())));
+    }
+}
+
 /// A path's ground before any carve.
 #[derive(Debug)]
 enum Ground {
@@ -97,11 +144,10 @@ impl Ground {
 struct Candy {
     row: &'static ShapeRow,
     ground: Ground,
-    divisor: Divisor,
     peaks: Option<Peaks>,
     caves: Option<Caves>,
     lakes: Option<Lakes>,
-    frosting: Option<Frosting>,
+    dress: Dress,
     /// The noises' seed: the row's key's, so the three paths differ.
     seed: u64,
     grass: Cell,
@@ -127,11 +173,10 @@ impl Candy {
         Ok(Self {
             row: build.row,
             ground: ground(params.ground),
-            divisor: params.strata,
             peaks: params.peaks,
             caves: params.caves,
             lakes: params.lakes,
-            frosting: params.frosting,
+            dress: Dress::new(build)?,
             seed: build.seeds.key,
             grass: cells.surface,
             dirt: cells.soil,
@@ -148,7 +193,7 @@ impl Candy {
     /// what that ground held there, its dirt where its soil reaches, else its strata.
     fn bed(&self, mut layers: Layers, height: i32, uncarved: i32, soil: i32) -> Layers {
         let over = uncarved - height;
-        let strata = strata::of(self.divisor, over);
+        let strata = strata::of(self.dress.divisor, over);
         layers.strata = Some(strata);
         if over < soil {
             layers.surface = self.dirt;
@@ -225,7 +270,7 @@ impl Shape for Candy {
             // Within a column, 8 bits: the conversion is exact.
             settled.extra |= ROOFED | ((top as u32 & 0xFF) << 8);
         }
-        if (self.frosting).is_some_and(|frosting| frosting.on(self.seed, at.x, at.z, uncarved)) {
+        if self.dress.frosted(at.x, at.z, uncarved) {
             settled.height += 1;
             settled.extra |= FROSTED;
         }
@@ -246,18 +291,11 @@ impl Shape for Candy {
             return self.bed(layers, at.height, (extra & 0xFF) as i32, soil);
         }
         let mut ground = at.height;
-        if extra & FROSTED != 0 && !at.cleared {
+        let frosted = extra & FROSTED != 0 && !at.cleared;
+        if frosted {
             ground -= 1;
-            layers.surface = strata::colour(FROST);
-            layers.soil = self.grass;
-            layers.soil_depth = 2;
-            layers.alt[0] = Some(AltStone {
-                from_depth: 2,
-                to_depth: soil,
-                cell: self.dirt,
-            });
         }
-        layers.strata = Some(strata::of(self.divisor, ground - at.height));
+        self.dress.over(&mut layers, 0, frosted);
         if extra & ROOFED != 0
             && let Some(lakes) = &self.lakes
             && let (Ok(low), Ok(high)) = (

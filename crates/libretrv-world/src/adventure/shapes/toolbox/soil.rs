@@ -4,12 +4,15 @@
 
 use std::sync::LazyLock;
 
-use super::noise::{Sampler, simplex_sampler};
+use super::noise::{Curve, Sampler, simplex_sampler};
 use crate::adventure::shapes::data::Soil;
 
 /// The tree: the exe's default `sampler` of a default `simplex`, out 4 to 12 (the node
 /// defaults, which fit the capture).
 static TREE: LazyLock<Sampler> = LazyLock::new(|| simplex_sampler(1, 100.0, 4.0, 12.0));
+
+/// The tree of [`Soil::TreeLog`].
+static LOG_TREE: LazyLock<Sampler> = LazyLock::new(|| TREE.clone().curve(Curve::Log));
 
 /// The tree's value at the block column `(x, z)`, before the floor: 4 to 12.
 pub(crate) fn tree(x: i32, z: i32) -> f32 {
@@ -24,6 +27,8 @@ pub(crate) fn depth(soil: Soil, x: i32, z: i32) -> Option<i32> {
     let v = match soil {
         Soil::Tree => tree(x, z),
         Soil::TreeOffset(offset) => tree(x, z) + offset as f32,
+        // Within an f32's whole numbers, as the tree's.
+        Soil::TreeLog => LOG_TREE.eval2(x as f32, z as f32),
         Soil::Legacy => return None,
     };
     // 4 to 13: the conversion is exact.

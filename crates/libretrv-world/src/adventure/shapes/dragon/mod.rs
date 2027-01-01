@@ -2,7 +2,7 @@
 
 mod ember;
 mod relief;
-mod teeth;
+pub(super) mod teeth;
 #[cfg(test)]
 mod tests;
 mod volcanic;

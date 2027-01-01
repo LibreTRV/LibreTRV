@@ -901,7 +901,43 @@ impl Settled {
             extra: 0,
         }
     }
+
+    /// The column of the ground `own`, an official land's, under the liquid that stands over the
+    /// lands beside it: `ramps` its cells' ([`toolbox::weights::Weights::ramps`]), `standing` a
+    /// ground's ([`Shape::standing`]). It fills the ground under its level as far as that land's
+    /// height reaches, where the official one is laid [`WASHED`] far and then poured. A land made
+    /// `later` than the column's own lays it in the top block's place: flat ground at its level has a
+    /// channel one deep along such a border.
+    pub(crate) fn washed(
+        self,
+        own: Option<usize>,
+        ramps: impl Iterator<Item = (Option<usize>, f64)>,
+        standing: impl Fn(Option<usize>) -> Option<(i32, LiquidKind)>,
+        later: impl Fn(Option<usize>) -> bool,
+    ) -> Self {
+        let mut washed = self;
+        for (other, u) in ramps {
+            let Some((level, kind)) = standing(other).filter(|_| other != own) else {
+                continue;
+            };
+            // A river, a lake or lava of its own that lies higher keeps its level.
+            if self.height > level || self.liquid.is_some_and(|(top, _)| top > level) {
+                continue;
+            }
+            if u >= WASHED && later(other) {
+                washed.height = self.height - 1;
+                washed.liquid = Some((level, kind));
+            } else if self.height < level && washed.liquid.is_none_or(|(top, _)| top < level) {
+                washed.liquid = Some((level, kind));
+            }
+        }
+        washed
+    }
 }
+
+/// The ramp of an official land's cell from which the liquid that stands over it reaches a column: 8
+/// blocks outside its outline.
+pub(crate) const WASHED: f64 = 0.3;
 
 /// The settled cells of a map column whose liquids flowed at generation: neon's
 /// spills, dragon02's springs. The column puts them in its air over the ground, under the
@@ -1025,6 +1061,8 @@ pub(crate) struct SettleAt<'a> {
     pub(crate) plateau: f64,
     pub(crate) ctx: GroundCtx<'a>,
     sites: Option<&'a Sites>,
+    /// How the cells near it weigh in the official blend, in a land that takes it.
+    weights: Option<&'a toolbox::weights::Weights>,
     borders: OnceCell<toolbox::borders::Borders>,
 }
 
@@ -1043,8 +1081,41 @@ impl<'a> SettleAt<'a> {
             plateau,
             ctx,
             sites,
+            weights: None,
             borders: OnceCell::new(),
         }
+    }
+
+    /// The column of an official land's formula, whose cells weigh as `weights`.
+    pub(crate) fn weighed(self, weights: Option<&'a toolbox::weights::Weights>) -> Self {
+        Self { weights, ..self }
+    }
+
+    /// The ramps of the cells that reach it ([`toolbox::weights::Weights::ramps`]); none deep
+    /// inside one ground, and none in a land without a formula.
+    pub(crate) fn ramps(&self) -> impl Iterator<Item = (Option<usize>, f64)> + '_ {
+        let origin = column_origin(self.x, self.z);
+        (self.weights.into_iter())
+            .flat_map(move |weights| weights.ramps([self.x - origin[0], self.z - origin[1]]))
+    }
+
+    /// Whether the ground `zone` is of the same land as the column's: of one shape row.
+    fn kin(&self, zone: Option<usize>) -> bool {
+        let key = |zone: Option<usize>| zone.map(|zone| self.ctx.ground.shapes[zone].seeds.key);
+        key(zone) == key(self.ctx.zone())
+    }
+
+    /// Whether another land's cell weighs in its height.
+    pub(crate) fn beside_others(&self) -> bool {
+        self.ramps().any(|(zone, _)| !self.kin(zone))
+    }
+
+    /// The highest ramp of its own land's cells: 1 deep inside them, 1/2 on an outline.
+    pub(crate) fn inside(&self) -> f64 {
+        (self.ramps().filter(|&(zone, _)| self.kin(zone)))
+            .map(|(_, u)| u)
+            .reduce(f64::max)
+            .unwrap_or(1.0)
     }
 
     /// The column's border distances, worked out once when asked.
@@ -1117,6 +1188,12 @@ pub(crate) trait Shape: Send + Sync + fmt::Debug {
     /// ([`SettleAt::border`]) and the plateau; it never reads a neighbour's `Natural`.
     fn settle(&self, at: &SettleAt<'_>) -> Settled {
         Settled::plain(at.blended)
+    }
+
+    /// The liquid that stands over all its ground under a level, an official land's: it reaches a
+    /// few blocks past the land's borders ([`Settled::washed`]).
+    fn standing(&self) -> Option<(i32, LiquidKind)> {
+        None
     }
 
     /// For a column whose warped zone is this one, `settled` its [`Shape::settle`]: a second
@@ -1272,6 +1349,8 @@ pub(crate) struct ZoneShape {
     pub(crate) tunnels: f64,
     /// Its liquid under its neighbours' ([`Shape::spill`]).
     pub(crate) spill: Option<Spill>,
+    /// [`Shape::standing`].
+    pub(crate) standing: Option<(i32, LiquidKind)>,
     /// How its neighbours weigh in its columns' blend: its family file's ([`Blend`]).
     pub(crate) blend: Blend,
     /// Whether its bedrock reaches `y` 2: its family file's rule
@@ -1302,6 +1381,7 @@ impl ZoneShape {
             reach: shape.reach(),
             tunnels: shape.tunnels(),
             spill: shape.spill(),
+            standing: shape.standing(),
             blend: Blend::default(),
             bedrock: toolbox::bedrock::Bedrock::default(),
             coast: None,
@@ -1333,8 +1413,26 @@ pub(crate) fn shape_of(
     formulas: bool,
 ) -> ZoneShape {
     let legacy = || ZoneShape::new(Arc::new(Legacy::new(row, seeds)), seeds);
+    let formulas = formulas && zone.official.is_some();
     let Some(family) = Family::of(zone.biome) else {
-        return legacy();
+        // The Sea of Regret's ordinary waters: a land by formula, of no family.
+        let land = (zone.ground_path().filter(|_| formulas))
+            .and_then(|key| Some((key, formula::row(key)?)));
+        let Some((key, land)) = land else {
+            return legacy();
+        };
+        let build = Build {
+            key,
+            row: &formula::PLAIN,
+            shared: None,
+            biome: row,
+            seeds: Seeds {
+                key: mix(seeds.world ^ salt(key)),
+                ..seeds
+            },
+            floor_capped,
+        };
+        return by_formula(&build, land);
     };
     let file = data::file(family);
     let found = zone
@@ -1356,14 +1454,11 @@ pub(crate) fn shape_of(
         },
         floor_capped,
     };
-    let land = (formulas && zone.official.is_some()).then(|| formula::row(key));
-    let land = land.flatten();
-    let shape = match land {
-        Some(land) => formula::build(&build, land),
-        None => family.build(&build),
-    };
-    let shape =
-        shape.unwrap_or_else(|error| panic!("data/shapes/{}.yaml: {key}: {error}", family.name()));
+    if let Some(land) = formula::row(key).filter(|_| formulas) {
+        return by_formula(&build, land);
+    }
+    let shape = (family.build(&build))
+        .unwrap_or_else(|error| panic!("data/shapes/{}.yaml: {key}: {error}", family.name()));
     let coast = file.coast.as_ref();
     ZoneShape {
         version: shape.version() ^ data::own_digest(family),
@@ -1372,7 +1467,17 @@ pub(crate) fn shape_of(
         coast: coast.map(|row| Coast { reach: row.reach }),
         sea: coast.is_some_and(|row| row.seas.iter().any(|sea| sea == key)),
         keep: coast.and_then(|row| row.keep.get(key).copied()),
-        formula: land.is_some(),
+        ..ZoneShape::new(shape, build.seeds)
+    }
+}
+
+/// The official land of `land`, its cells and dress those of `build`.
+fn by_formula(build: &Build, land: &'static formula::LandRow) -> ZoneShape {
+    let shape = formula::build(build, land)
+        .unwrap_or_else(|error| panic!("data/shapes/formulas.yaml: {}: {error}", build.key));
+    ZoneShape {
+        bedrock: toolbox::bedrock::Bedrock::Simplex50,
+        formula: true,
         ..ZoneShape::new(shape, build.seeds)
     }
 }

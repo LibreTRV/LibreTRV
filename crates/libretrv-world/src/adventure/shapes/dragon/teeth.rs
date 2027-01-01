@@ -147,6 +147,59 @@ impl Lens {
     }
 }
 
+/// The colours of the cover's blocks.
+#[derive(Debug, Clone, Copy)]
+pub(in crate::adventure::shapes) struct Paint {
+    /// The shares of near-black and of brown; the rest is #262021.
+    colours: [f64; 2],
+    seed: u64,
+    light: u16,
+}
+
+impl Paint {
+    /// The paint of the land `build`, a row of the shape `teeth`.
+    pub(in crate::adventure::shapes) fn new(build: &Build) -> Result<Self, String> {
+        let params: Params = build.row.params()?;
+        Ok(Self::of(&params.cover, build))
+    }
+
+    fn of(cover: &Cover, build: &Build) -> Self {
+        Self {
+            colours: cover.colours,
+            seed: build.seeds.key,
+            light: build.biome.ground.stone.light,
+        }
+    }
+
+    /// The colour at the block column `(x, z)`, its `k`th cell: near-black with its red jittered,
+    /// brown with its three channels jittered together, or #262021.
+    pub(in crate::adventure::shapes) fn at(&self, x: i32, z: i32, k: u64) -> Cell {
+        let pick = draw(self.seed, COVER ^ 2, x, z);
+        let jitter = mix(self.seed ^ COVER ^ 3 ^ k ^ mix(x as u64 ^ mix(z as u64)));
+        let rgb = if pick < self.colours[0] {
+            (0x1c + (jitter % 9) as u32) << 16 | 0x1515
+        } else if pick < self.colours[0] + self.colours[1] {
+            // 0 to 11, moved by -5: the brown's channels, each 0x2a or more.
+            let d = (jitter % 12) as u32;
+            (0x4b + d) << 16 | (0x3b + d) << 8 | (0x2a + d)
+        } else {
+            0x26_2021
+        };
+        Cell {
+            kind: COLOUR,
+            data: rgb,
+            light: self.light,
+        }
+    }
+}
+
+/// A draw of the block column `(x, z)` for `salt`, in 0 to 1.
+fn draw(seed: u64, salt: u64, x: i32, z: i32) -> f64 {
+    // The two's complement bits of the coordinates.
+    let word = mix(seed ^ salt ^ mix(x as u64 ^ mix(z as u64)));
+    (word >> 11) as f64 / (1u64 << 53) as f64
+}
+
 /// Dragon's Teeth's ground.
 #[derive(Debug)]
 pub(super) struct Teeth {
@@ -156,6 +209,7 @@ pub(super) struct Teeth {
     facets: Facets,
     ridges: Ridges,
     cover: Cover,
+    paint: Paint,
     springs: Springs,
     lens: Lens,
     supports: Supports,
@@ -183,6 +237,7 @@ impl Teeth {
             base: params.base,
             facets: params.facets,
             ridges: params.ridges,
+            paint: Paint::of(&cover, build),
             cover,
             springs: params.springs,
             lens: params.lens,
@@ -190,13 +245,6 @@ impl Teeth {
             keep_out: params.keep_out,
             seed: build.seeds.key,
         })
-    }
-
-    /// A draw of the block column `(x, z)` for `salt`, in 0 to 1.
-    fn draw(&self, salt: u64, x: i32, z: i32) -> f64 {
-        // The two's complement bits of the coordinates.
-        let word = mix(self.seed ^ salt ^ mix(x as u64 ^ mix(z as u64)));
-        (word >> 11) as f64 / (1u64 << 53) as f64
     }
 
     /// Whether a spring's still cell stands at the block column `(x, z)`: it is one of the
@@ -253,27 +301,6 @@ impl Teeth {
         (skin, spike.max(hill).round() as i32)
     }
 
-    /// The cover's colour at `(x, z)`, its `k`th cell: near-black with its red jittered, brown
-    /// with its three channels jittered together, or #262021.
-    fn colour(&self, x: i32, z: i32, k: u64) -> Cell {
-        let pick = self.draw(COVER ^ 2, x, z);
-        let jitter = mix(self.seed ^ COVER ^ 3 ^ k ^ mix(x as u64 ^ mix(z as u64)));
-        let rgb = if pick < self.cover.colours[0] {
-            (0x1c + (jitter % 9) as u32) << 16 | 0x1515
-        } else if pick < self.cover.colours[0] + self.cover.colours[1] {
-            // 0 to 11, moved by -5: the brown's channels, each 0x2a or more.
-            let d = (jitter % 12) as u32;
-            (0x4b + d) << 16 | (0x3b + d) << 8 | (0x2a + d)
-        } else {
-            0x26_2021
-        };
-        Cell {
-            kind: COLOUR,
-            data: rgb,
-            light: self.ground.stone.light,
-        }
-    }
-
     /// A cover's thickness a column's `extra` holds.
     fn covered(extra: u32) -> Option<i32> {
         // Eight bits: the conversion is exact.
@@ -319,13 +346,13 @@ impl Shape for Teeth {
             Some(cover) => {
                 let top = at.height - cover + 1;
                 let skin = if top >= self.cover.skin_from {
-                    1 + i32::from(self.draw(SKIN, at.x, at.z) < 0.5)
+                    1 + i32::from(draw(self.seed, SKIN, at.x, at.z) < 0.5)
                 } else {
                     self.ground.depth(at.x, at.z)
                 };
                 let mut layers = Layers::plain(
-                    self.colour(at.x, at.z, 0),
-                    self.colour(at.x, at.z, 1),
+                    self.paint.at(at.x, at.z, 0),
+                    self.paint.at(at.x, at.z, 1),
                     cover,
                     self.ground.stone,
                 );

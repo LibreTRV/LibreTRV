@@ -78,6 +78,11 @@ pub(crate) fn lnf(x: f32) -> f32 {
     detmath::ln(f64::from(x)) as f32
 }
 
+/// `expf(x)`.
+pub(crate) fn expf(x: f32) -> f32 {
+    detmath::exp(f64::from(x)) as f32
+}
+
 /// `powf(base, power)` for a base of 0 or more; NaN for a negative base.
 pub(crate) fn powf(base: f32, power: f32) -> f32 {
     detmath::pow(f64::from(base), f64::from(power)) as f32

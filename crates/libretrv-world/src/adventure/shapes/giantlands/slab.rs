@@ -3,6 +3,7 @@
 
 use serde::Deserialize;
 
+use crate::adventure::shapes::Pad;
 use crate::adventure::shapes::toolbox::borders::Borders;
 use crate::adventure::shapes::toolbox::{detmath, fbm::fbm_at};
 use crate::worldgen::mix;
@@ -15,23 +16,23 @@ const WARP_Z: u64 = 0x5_1AB0_3A9B;
 /// Where the slab lies and how thick it may grow.
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Slab {
+pub(in crate::adventure::shapes) struct Slab {
     /// The mid-plane: a plate one cell thick is one cell at this `y`.
-    pub(super) mid: i32,
+    pub(in crate::adventure::shapes) mid: i32,
     /// The thickest a plate grows, in cells.
-    pub(super) most: i32,
+    pub(in crate::adventure::shapes) most: i32,
     /// The thickness of the plate an arrival stands on (the spawn's plate, forced).
-    pub(super) arrival: i32,
+    pub(in crate::adventure::shapes) arrival: i32,
 }
 
 impl Slab {
     /// The lowest cell of a plate `thickness` cells thick: a third of it hangs under the
     /// mid-plane (exact on the capture's slab columns).
-    pub(super) fn bottom(&self, thickness: i32) -> i32 {
+    pub(in crate::adventure::shapes) fn bottom(&self, thickness: i32) -> i32 {
         self.mid - thickness / 3
     }
 
-    pub(super) fn top(&self, thickness: i32) -> i32 {
+    pub(in crate::adventure::shapes) fn top(&self, thickness: i32) -> i32 {
         self.bottom(thickness) + thickness - 1
     }
 
@@ -40,6 +41,27 @@ impl Slab {
         (1..=self.most)
             .find(|&thickness| self.top(thickness) >= y)
             .unwrap_or(self.most)
+    }
+
+    /// The plate of a column of natural thickness `natural`, where floors stand on the upper
+    /// level (`pad`): its top the floors' on their footprints, its thickness eased back to the
+    /// natural one over their ramps. Its lowest and highest `y`, none where it has no cell.
+    pub(in crate::adventure::shapes) fn plate(
+        &self,
+        natural: i32,
+        pad: Option<Pad>,
+    ) -> Option<(i32, i32)> {
+        let Some(pad) = pad.filter(|pad| pad.ease > 0.0) else {
+            return (natural > 0).then(|| (self.bottom(natural), self.top(natural)));
+        };
+        let padded = self.thickness_to(pad.y);
+        if pad.ease >= 1.0 {
+            return Some((self.bottom(padded).min(pad.y), pad.y));
+        }
+        let eased = f64::from(natural) + pad.ease * f64::from(padded - natural);
+        // Between the two thicknesses: the conversion is exact.
+        let thickness = eased.round() as i32;
+        (thickness > 0).then(|| (self.bottom(thickness), self.top(thickness)))
     }
 }
 

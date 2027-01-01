@@ -42,24 +42,35 @@ fn cube(v: f64) -> i32 {
 /// The id of the feature point nearest to `point`, for `seed` ([`nearest`]).
 #[must_use]
 pub(crate) fn nearest_id(point: [f64; 3], seed: u32) -> u32 {
-    nearest(point, seed).id
+    nearest::<1>(point, seed).id
 }
 
 /// The distance from `point` to the feature point nearest to it, for `seed`, in noise units: its
 /// root taken in `f32`, as the exe's.
 #[must_use]
 pub(crate) fn nearest_distance(point: [f64; 3], seed: u32) -> f64 {
-    f64::from((nearest(point, seed).dist as f32).sqrt()) * SPREAD
+    unscaled(nearest::<1>(point, seed).dist[0])
 }
 
-/// The feature point nearest to `point` (in noise units, before the density adjustment), for
+/// The distances from `point` to the two feature points nearest to it, as [`nearest_distance`].
+#[must_use]
+pub(crate) fn two_nearest_distances(point: [f64; 3], seed: u32) -> [f64; 2] {
+    nearest::<2>(point, seed).dist.map(unscaled)
+}
+
+/// The distance of a squared one in cubes, in noise units.
+fn unscaled(squared: f64) -> f64 {
+    f64::from((squared as f32).sqrt()) * SPREAD
+}
+
+/// The `N` feature points nearest to `point` (in noise units, before the density adjustment), for
 /// `seed`. Squared Euclidean distance; the first feature wins a tie, and the cubes are visited in
 /// the exe's order, the point's own first.
-fn nearest(point: [f64; 3], seed: u32) -> Nearest {
+fn nearest<const N: usize>(point: [f64; 3], seed: u32) -> Nearest<N> {
     let p = [point[0] * DENSITY, point[1] * DENSITY, point[2] * DENSITY];
     let c = [cube(p[0]), cube(p[1]), cube(p[2])];
     let mut best = Nearest {
-        dist: 999_999.9,
+        dist: [999_999.9; N],
         id: 0,
     };
     best.cube(c, p, seed);
@@ -111,20 +122,20 @@ fn nearest(point: [f64; 3], seed: u32) -> Nearest {
         ([1, 1, 1], (y2 + x9) + z1),
     ];
     for (d, face) in faces.into_iter().chain(edges).chain(corners) {
-        if face < best.dist {
+        if face < best.dist[N - 1] {
             best.cube([c[0] + d[0], c[1] + d[1], c[2] + d[2]], p, seed);
         }
     }
     best
 }
 
-/// The nearest feature found so far, its squared distance in cubes.
-struct Nearest {
-    dist: f64,
+/// The squared distances of the nearest features found so far, in cubes, and the nearest one's id.
+struct Nearest<const N: usize> {
+    dist: [f64; N],
     id: u32,
 }
 
-impl Nearest {
+impl<const N: usize> Nearest<N> {
     /// Tests the features of the unit cube `at` against the scaled point `p` (`FUN_140808440`).
     fn cube(&mut self, at: [i32; 3], p: [f64; 3], seed: u32) {
         let mut s = (at[1] as u32)
@@ -143,10 +154,15 @@ impl Nearest {
             let dy = (f64::from(at[1]) + HALF + f64::from(fy) * UNIT) - p[1];
             let dz = (f64::from(at[2]) + HALF + f64::from(fz) * UNIT) - p[2];
             let dist = dy * dy + dx * dx + dz * dz;
-            if dist < self.dist {
-                self.dist = dist;
+            if dist >= self.dist[N - 1] {
+                continue;
+            }
+            if dist < self.dist[0] {
                 self.id = id;
             }
+            let at = self.dist.partition_point(|&known| known <= dist);
+            self.dist[at..].rotate_right(1);
+            self.dist[at] = dist;
         }
     }
 }
@@ -163,11 +179,11 @@ mod tests {
     }
 
     /// Every feature of the cubes around a point, by brute force, without the exe's pruning.
-    fn brute(point: [f64; 3], seed: u32) -> u32 {
+    fn brute(point: [f64; 3], seed: u32) -> (u32, [f64; 2]) {
         let p = [point[0] * DENSITY, point[1] * DENSITY, point[2] * DENSITY];
         let c = [cube(p[0]), cube(p[1]), cube(p[2])];
         let mut best = Nearest {
-            dist: f64::MAX,
+            dist: [f64::MAX; 2],
             id: 0,
         };
         for dx in -2..=2 {
@@ -177,7 +193,7 @@ mod tests {
                 }
             }
         }
-        best.id
+        (best.id, best.dist.map(unscaled))
     }
 
     #[test]
@@ -186,11 +202,9 @@ mod tests {
             for j in -60..60 {
                 let point = [f64::from(i) * 0.731 + 0.05, 1.0, f64::from(j) * 0.613 - 0.4];
                 for seed in [0, 5, 1_691_916_900u32.wrapping_mul(7)] {
-                    assert_eq!(
-                        nearest_id(point, seed),
-                        brute(point, seed),
-                        "{point:?} {seed}"
-                    );
+                    let (id, two) = brute(point, seed);
+                    assert_eq!(nearest_id(point, seed), id, "{point:?} {seed}");
+                    assert_eq!(two_nearest_distances(point, seed), two, "{point:?} {seed}");
                 }
             }
         }

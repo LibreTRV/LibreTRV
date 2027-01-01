@@ -167,7 +167,7 @@ fn walked(cell: Cell) -> bool {
 #[test]
 fn one_ramp_per_cell() {
     let quick = fixture().quick;
-    let g = ground(quick.world.tier, quick.world.seed);
+    let g = ground(quick.world.tier, quick.world.seed).of_families();
     let ctx = GroundCtx::new(&g, None);
     let spawn = g.spawn;
     let shrines = shrine_points(&g);
@@ -276,7 +276,8 @@ fn one_ramp_per_cell() {
 #[test]
 fn lots_keep_off_the_ramps() {
     let quick = fixture().quick;
-    let g = ground(quick.world.tier, quick.world.seed).with_lots(crate::data::Data::builtin());
+    let g = (ground(quick.world.tier, quick.world.seed).of_families())
+        .with_lots(crate::data::Data::builtin());
     let ctx = GroundCtx::new(&g, None);
     let mut beside = 0;
     for plot in g.plots() {
@@ -511,7 +512,8 @@ fn the_ramps_match_the_official_ones() {
     for k in 0..full.seeds {
         // The toolkit's trvd seeds, the tiers in turn.
         let tier = full.tiers[k as usize % full.tiers.len()];
-        connectors.add(&ground(tier, (7919 * (k + 1)) ^ 0x5EED_0000), 12);
+        let g = ground(tier, (7919 * (k + 1)) ^ 0x5EED_0000).of_families();
+        connectors.add(&g, 12);
     }
     let mut misses = Vec::new();
     for (name, row) in &full.rows {

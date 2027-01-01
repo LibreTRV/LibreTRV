@@ -1,8 +1,8 @@
 //! The giantlands family's shape: the Sundered Uplands (biome/giantlands_01).
 
 mod floor;
-mod helix;
-mod slab;
+pub(super) mod helix;
+pub(super) mod slab;
 #[cfg(test)]
 mod tests;
 
@@ -11,9 +11,7 @@ use std::sync::Arc;
 use libretrv_content::kiwi::Cell;
 use serde::Deserialize;
 
-use super::{
-    Add, Build, ComposeAt, GroundCtx, Layers, Level, Pad, SettleAt, Settled, Shape, ShapeRow,
-};
+use super::{Add, Build, ComposeAt, GroundCtx, Layers, Level, SettleAt, Settled, Shape, ShapeRow};
 use crate::adventure::{Natural, Plant};
 use floor::{Field, Floor, Patch};
 use slab::{Cuts, Domes, Plates, Slab};
@@ -104,23 +102,6 @@ impl Giantlands {
             .clamp(0.0, f64::from(self.slab.most)) as i32
     }
 
-    /// The plate of a column of natural thickness `natural`, where floors stand on the upper
-    /// level (`pad`): its top the floors' on their footprints, its thickness eased back to the
-    /// natural one over their ramps. Its lowest and highest `y`, none where it has no cell.
-    fn plate(&self, natural: i32, pad: Option<Pad>) -> Option<(i32, i32)> {
-        let Some(pad) = pad.filter(|pad| pad.ease > 0.0) else {
-            return (natural > 0).then(|| (self.slab.bottom(natural), self.slab.top(natural)));
-        };
-        let padded = self.slab.thickness_to(pad.y);
-        if pad.ease >= 1.0 {
-            return Some((self.slab.bottom(padded).min(pad.y), pad.y));
-        }
-        let eased = f64::from(natural) + pad.ease * f64::from(padded - natural);
-        // Between the two thicknesses: the conversion is exact.
-        let thickness = eased.round() as i32;
-        (thickness > 0).then(|| (self.slab.bottom(thickness), self.slab.top(thickness)))
-    }
-
     /// The plate's run from `low` to `high`, grass on top where it reaches the plates' mid-plane.
     fn run(&self, low: i32, high: i32) -> Option<Add> {
         let mut add = Add::of(low, high, self.stone, true)?;
@@ -156,7 +137,7 @@ impl Shape for Giantlands {
         let mut layers = self.floor.layers(x, z, at.height);
         let helix = helix::helix_at(&at.ctx(), x, z);
         let shaft = helix.is_some_and(|helix| helix.shaft(x, z));
-        let plate = self.plate(Self::thickness(&at.natural), at.upper);
+        let plate = self.slab.plate(Self::thickness(&at.natural), at.upper);
         if let Some((low, high)) = plate.filter(|_| !shaft)
             && let Some(add) = self.run(low, high)
         {

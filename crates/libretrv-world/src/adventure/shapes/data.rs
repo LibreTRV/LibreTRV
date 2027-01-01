@@ -118,7 +118,7 @@ impl FamilyFile {
     }
 }
 
-#[derive(Debug, Clone, serde::Deserialize)]
+#[derive(Debug, Clone, Default, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ShapeRow {
     /// The shape its family's module builds.
@@ -172,6 +172,8 @@ pub(crate) enum Soil {
     Tree,
     /// The tree's value moved by this before the floor (the spires' `floor(v + 0.77)`).
     TreeOffset(f64),
+    /// The tree with its ramp bent by the logarithm.
+    TreeLog,
     /// The legacy soil depth (7 give or take 2 by a noise).
     Legacy,
 }

@@ -54,25 +54,33 @@ pub(super) fn build(build: &Build) -> Result<Arc<dyn Shape>, String> {
     }
 }
 
+/// Where the Lost Isles' land shows sand, and the cells of both.
+#[derive(Debug)]
+pub(super) struct Shore {
+    beach: Sampler,
+    /// From which noise value each top from `beach_from` up is sand.
+    sand_cuts: Vec<f32>,
+    beach_from: i32,
+    soil: Soil,
+    grass: Cell,
+    dirt: Cell,
+    stone: Cell,
+    pub(super) sand: Cell,
+}
+
 /// The Lost Isles' ground.
 #[derive(Debug)]
 struct Isles {
     row: &'static ShapeRow,
     floor: Floor,
     islands: Islands,
-    beach: Sampler,
-    /// From which noise value each top from `beach_from` up is sand.
-    sand_cuts: Vec<f32>,
-    beach_from: i32,
-    grass: Cell,
-    dirt: Cell,
-    stone: Cell,
-    sand: Cell,
+    shore: Shore,
 }
 
-impl Isles {
-    fn new(build: &Build) -> Result<Self, String> {
-        let params: Params = build.row.params()?;
+impl Shore {
+    /// The shore of the land `build`.
+    pub(super) fn new(build: &Build) -> Result<Self, String> {
+        let Params { beach, .. } = build.row.params()?;
         let ground = &build.biome.ground;
         let sand = ground
             .shore
@@ -80,29 +88,18 @@ impl Isles {
         if build.row.soil == Soil::Legacy {
             return Err("the isles' soil is the soil tree's".to_owned());
         }
-        let beach = params.beach;
         let ys: Vec<f32> = beach.sand.iter().map(|&[y, _]| y).collect();
         let first = ys.first().copied().ok_or("beach: no sand cut")?;
         if ys.windows(2).any(|pair| pair[1] != pair[0] + 1.0) {
             return Err("beach: the sand cuts' tops one after another".to_owned());
         }
-        // The family's seed: every isles zone of a world holds the same sea.
-        let seed = build.seeds.family;
+        let offset = floor::offset(build.seeds.family, BEACH);
         Ok(Self {
-            row: build.row,
-            floor: Floor::new(
-                params.mask,
-                params.wall,
-                params.apron,
-                params.deep,
-                params.shelf,
-                seed,
-            ),
-            islands: Islands::new(params.islands, seed)?,
-            beach: simplex_sampler(1, beach.scale, 0.0, 1.0).offset(floor::offset(seed, BEACH)),
+            beach: simplex_sampler(1, beach.scale, 0.0, 1.0).offset(offset),
             sand_cuts: beach.sand.iter().map(|&[_, cut]| cut).collect(),
             // A sea's height: the conversion is exact.
             beach_from: first as i32,
+            soil: build.row.soil,
             grass: ground.surface,
             dirt: ground.soil,
             stone: ground.stone,
@@ -122,22 +119,11 @@ impl Isles {
         // Block coordinates of a world are well within an f32's whole numbers.
         self.beach.eval2(x as f32, z as f32) >= cut
     }
-}
-
-impl Shape for Isles {
-    /// The sea floor, an island over it where one reaches.
-    fn field(&self, x: i32, z: i32, _: f64) -> f64 {
-        let floor = self.floor.height(x, z);
-        self.islands
-            .height(x, z)
-            .map_or(floor, |island| island.max(floor))
-    }
 
     /// Sand two deep then the soil tree's dirt on the beach and under the water, grass then the
     /// dirt on the land; stone under both.
-    fn compose(&self, at: &mut ComposeAt<'_, '_>) -> Layers {
-        let (x, z, height) = (at.x, at.z, at.height);
-        let depth = soil::depth(self.row.soil, x, z).unwrap_or(SAND_DEPTH);
+    pub(super) fn layers(&self, x: i32, z: i32, height: i32) -> Layers {
+        let depth = soil::depth(self.soil, x, z).unwrap_or(SAND_DEPTH);
         if !self.sandy(x, z, height) {
             return Layers::plain(self.grass, self.dirt, depth, self.stone);
         }
@@ -152,6 +138,41 @@ impl Shape for Isles {
         layers.plantless = true;
         layers
     }
+}
+
+impl Isles {
+    fn new(build: &Build) -> Result<Self, String> {
+        let params: Params = build.row.params()?;
+        // The family's seed: every isles zone of a world holds the same sea.
+        let seed = build.seeds.family;
+        Ok(Self {
+            row: build.row,
+            floor: Floor::new(
+                params.mask,
+                params.wall,
+                params.apron,
+                params.deep,
+                params.shelf,
+                seed,
+            ),
+            islands: Islands::new(params.islands, seed)?,
+            shore: Shore::new(build)?,
+        })
+    }
+}
+
+impl Shape for Isles {
+    /// The sea floor, an island over it where one reaches.
+    fn field(&self, x: i32, z: i32, _: f64) -> f64 {
+        let floor = self.floor.height(x, z);
+        self.islands
+            .height(x, z)
+            .map_or(floor, |island| island.max(floor))
+    }
+
+    fn compose(&self, at: &mut ComposeAt<'_, '_>) -> Layers {
+        self.shore.layers(at.x, at.z, at.height)
+    }
 
     fn reach(&self) -> f64 {
         self.row.reach()
@@ -159,7 +180,7 @@ impl Shape for Isles {
 
     /// An island's grass.
     fn base(&self) -> f64 {
-        f64::from(self.beach_from + 2)
+        f64::from(self.shore.beach_from + 2)
     }
 
     /// Two flat floors with walls between (a block or none between 91.5 % of
@@ -178,7 +199,7 @@ impl Shape for Isles {
     }
 
     fn shore(&self) -> Option<Cell> {
-        Some(self.sand)
+        Some(self.shore.sand)
     }
 
     fn tunnels(&self) -> f64 {

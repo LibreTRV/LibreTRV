@@ -1,33 +1,43 @@
 # The official lands by the official generator's own formulas (libretrv_world::adventure::shapes::formula). Mi (Discord:
 # mi.2) worked them out in "How Trove builds its worlds" (31 December 2026); the rows follow those tables. What was
-# measured again on recorded worlds, or differs from the outline, says so.
+# measured again on recorded worlds, or differs from the outline, says so. What only the official server has, its
+# pictures, is a pattern of our own by the same rule (shapes::toolbox::pattern), and says so too.
 #
 # A row's key is a biome path's last part. Only an adventure world's official zones take it. Club worlds keep the
-# families' files beside this one, block for block: their players built on that ground. Cells, soil, wedge, plants and the
-# blend with lands that have no formula stay the family's row's too.
+# families' files beside this one, block for block: their players built on that ground. Cells, soil, wedge, plants,
+# strata, canopy, beach and streets stay the family's row's too.
 #
 # A layer is a noise stretched along x and z, moved to 0..1, bent by `curve` (linear where none is named) and laid `to`
 # a low and a high end, in blocks of height:
 #   noise: [octaves, x, z]   simplex noise; `octaves: [finer, weaker]` where not 2.1379 times finer and 1.88 times weaker
+#   absnoise                 the same with the octaves' absolute values added up; absslice: of a slice through space
 #   flow: [octaves, x, z]    simplex noise with turned gradients
 #   cell: [x, z]             half the distance to the nearest of scattered points
+#   edges: [x, z]            how much farther the second nearest lies
 #   cell2d: [x, z]           the squared distance to the nearest of one point a box
-# The curves are the exe's: smoothstep, smoothstep2x, smoothtwostep, log and !mirrorcurve p.
+#   pinwheels                spiral arms round a centre in each square of `size` blocks
+#   hexagons, lumps: size    our patterns, which repeat every so many blocks
+# The curves are the exe's: smoothstep, smoothstep2x, smoothtwostep, smoothtwostep2x, log, exp, !mirrorcurve p, !island p
+# and !quantized p. `squares` holds one value over squares of that share of the stretch.
 #
-# `shifted` are the layers that each world moves by an offset of its own: the ground (a sum) and the mesa, a second surface
-# stretched away from `pivot` until its high parts break through (pivot + 115/41 (surface - pivot) push^3).
-# `fixed` lies at the same x and z in every world: sand and caves.
-#   sand    fills a column up to `level`, `lift` higher where `dunes` is 1 or more, and not at all where it is under 0.
-#   caves   !lens: air between a floor and a ceiling that hang under the top block. `open` and `region` say how wide it is,
-#           0 to 1. Each side lies `depth` under the hill up to `knee`, then rises `width` blocks more at most. The lens
-#           closes `shift` over its middle. Where `lift` is high, it rises to the surface: the cave's mouths.
-#           !balls: air up to `radius` blocks over and under a `centre`.
+# `shifted` is a land's height, each layer of which a world moves by an offset of its own. Layers join by !sum, !times and
+# !highest; a !mesa is a second surface stretched away from `pivot` until its high parts break through the ground
+# (pivot + 115/41 (surface - pivot) push^3); !across lays one land after another along a noise.
+# `fixed` lies at the same x and z in every world:
+#   sand     fills a column up to `level`, `lift` higher where `dunes` is 1 or more, and not at all where it is under 0.
+#   caves    !lens: air between a floor and a ceiling that hang under the top block. `open` and `region` say how wide it
+#            is, 0 to 1. Each side lies `depth` under the hill up to `knee`, then rises `width` blocks more at most. The
+#            lens closes `shift` over its middle. Where `lift` is high, it rises to the surface: the cave's mouths.
+#            !balls: air up to `radius` blocks over and under a `centre`.
+#   hollows  along a winding line: how far off its middle a column lies says how deep the bed is and how high it is open.
+#            `fill` stands in it up to `level`.
+#   pillars, crust and plates lie over the ground.
+# `standing` is the liquid over all ground under a level; it reaches 8 blocks past the land's borders.
 lands:
   # Small soft hills. The outline gives the caves' floor one set of numbers inside the land and another near its borders;
   # the one here holds for both (every height from y 50 to 94 within 0.05 blocks).
   peacefulhills_falltrees_caves:
-    shifted:
-      ground: [{noise: [1, 90, 120], to: [75.5, 90.5]}]
+    shifted: {noise: [1, 90, 120], to: [75.5, 90.5]}
     fixed:
       caves: !lens
         open: {noise: [3, 285, 75], to: [-0.25, 1], curve: !mirrorcurve 8}
@@ -44,11 +54,11 @@ lands:
   # Deep Forest and Firefly Party: low rolling ground, and wide steep hills that break through it.
   highlands02:
     bare_beds: true
-    shifted:
-      ground:
+    shifted: !highest
+      - !sum
         - {noise: [2, 145, 150], to: [89.5, 93.5], curve: smoothstep2x}
         - {noise: [2, 400, 210], to: [0, 11], curve: smoothtwostep}
-      mesa:
+      - !mesa
         pivot: 90.5
         surface: {noise: [1, 800, 800], to: [88.5, 97.5], curve: smoothstep}
         push: {noise: [3, 400, 320], to: [1, 1.5], curve: smoothstep}
@@ -67,11 +77,11 @@ lands:
 
   # Cursed Vale and Viking Burial Grounds: a flat plain, and tablelands whose tops cells of 28 blocks ruffle.
   highlands_undead:
-    shifted:
-      ground:
+    shifted: !highest
+      - !sum
         - {noise: [2, 400, 420], to: [82.5, 91.5], curve: smoothstep2x}
         - {noise: [2, 680, 900], to: [0, 4], curve: smoothstep}
-      mesa:
+      - !mesa
         pivot: 80.5
         surface: {noise: [1, 600, 600], to: [69.5, 93.5], curve: smoothstep2x}
         push: {cell: [28, 28.8], to: [0.95, 1.05], curve: smoothstep}
@@ -92,8 +102,7 @@ lands:
   # Abandoned Boneyard and Alkali Flats: wide swells, sand in the lows and in the caves, dunes 40 blocks over its level.
   frontier01:
     bare_beds: true
-    shifted:
-      ground: [{noise: [2, 600, 600], to: [70.5, 90.5]}]
+    shifted: {noise: [2, 600, 600], to: [70.5, 90.5]}
     fixed:
       # `dunes` runs from 0 at a noise of -1 to 1 at 9/11. Its `keep_out` is ours: how far around a building the floor
       # eases from the ground under a dune.
@@ -116,11 +125,11 @@ lands:
   # Desert of Secrets: facets of cells that break through a plateau as steep hills.
   frontier02:
     bare_beds: true
-    shifted:
-      ground:
+    shifted: !highest
+      - !sum
         - {cell2d: [40, 250], to: [86.5, 90.5], curve: smoothtwostep}
         - {noise: [1, 100, 120], to: [0, 10], curve: smoothstep}
-      mesa:
+      - !mesa
         pivot: 85.5
         surface: {cell: [80, 100], to: [61.5, 109.5], curve: smoothtwostep}
     fixed:
@@ -142,8 +151,7 @@ lands:
   # many blocks `below` the hill's top a side lies under tops of these heights (on 11,000 and 99,000 recorded columns).
   tundra01:
     wedge_under_soil: true
-    shifted:
-      ground: [{noise: [1, 220, 230], to: [90.5, 130.5]}]
+    shifted: {noise: [1, 220, 230], to: [90.5, 130.5]}
     fixed:
       caves: !lens
         open: {flow: [3, 70, 60], octaves: [1.13792, 0.88], to: [-1, 1], curve: !mirrorcurve 12}
@@ -162,8 +170,7 @@ lands:
   # Dead of Winter: long low hills.
   tundra02:
     wedge_under_soil: true
-    shifted:
-      ground: [{noise: [1, 500, 300], to: [90.5, 110.5]}]
+    shifted: {noise: [1, 500, 300], to: [90.5, 110.5]}
     fixed:
       caves: !lens
         open: {flow: [2, 70, 60], octaves: [1.13792, 0.88], to: [-1.3, 1], curve: !mirrorcurve 12}
@@ -182,11 +189,11 @@ lands:
   # Frozen Wastes: high ground over balls of air near y 105.
   tundra03:
     wedge_under_soil: true
-    shifted:
-      ground:
+    shifted: !highest
+      - !sum
         - {noise: [1, 145, 150], to: [86, 125.5], curve: smoothstep2x}
         - {noise: [1, 200, 210], to: [0, 10], curve: smoothtwostep}
-      mesa:
+      - !mesa
         pivot: 90.5
         surface: {noise: [1, 800, 800], to: [90.5, 98.5], curve: smoothstep}
         push: {noise: [3, 400, 320], to: [1, 1.25], curve: smoothstep}

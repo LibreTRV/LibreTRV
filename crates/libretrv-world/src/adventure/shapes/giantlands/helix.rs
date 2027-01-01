@@ -88,6 +88,30 @@ pub(crate) fn reserved(ctx: &GroundCtx<'_>, low: [i32; 2], high: [i32; 2]) -> bo
     })
 }
 
+/// Whether a disc of the radius `reach` round `centre` stands off the plateau and the shrines.
+pub(in crate::adventure::shapes) fn clear_of_starts(
+    ctx: &GroundCtx<'_>,
+    centre: [f64; 2],
+    reach: f64,
+) -> bool {
+    let clear_of = |[x, z]: [f64; 2], clear: f64| {
+        let (dx, dz) = (centre[0] - x, centre[1] - z);
+        dx * dx + dz * dz > (reach + clear) * (reach + clear)
+    };
+    let ground = ctx.ground;
+    let mut shrines = (ground.recipe().zones.iter())
+        .filter(|zone| zone.role == ZoneRole::Start && zone.rule.placement == Placement::Fixed)
+        .flat_map(|zone| {
+            let hex = Hex::new(zone.rule.a, zone.rule.b);
+            [
+                ground.layout.site(hex),
+                hex.centre(ground.layout.hex_size()),
+            ]
+        });
+    clear_of(ctx.spawn(), PLATEAU_RADIUS + PLATEAU_RAMP)
+        && shrines.all(|point| clear_of(point.map(f64::from), SHRINE_CLEAR))
+}
+
 impl Helix {
     /// The cell `cell`'s candidate in the world of the ground seed `seed`.
     fn drawn(seed: u64, cell: [i32; 2]) -> Self {
@@ -116,27 +140,10 @@ impl Helix {
     /// Whether it stands where a ramp may: its disc in giantlands, off the plateau and the shrines.
     fn fits(&self, ctx: &GroundCtx<'_>) -> bool {
         let reach = self.radius + DISC;
-        let clear_of = |[x, z]: [f64; 2], clear: f64| {
-            let (dx, dz) = (self.centre[0] - x, self.centre[1] - z);
-            dx * dx + dz * dz > (reach + clear) * (reach + clear)
-        };
-        if !clear_of(ctx.spawn(), PLATEAU_RADIUS + PLATEAU_RAMP) {
+        if !clear_of_starts(ctx, self.centre, reach) {
             return false;
         }
-        let ground = ctx.ground;
-        let zones = &ground.recipe().zones;
-        let mut shrines = (zones.iter())
-            .filter(|zone| zone.role == ZoneRole::Start && zone.rule.placement == Placement::Fixed)
-            .flat_map(|zone| {
-                let hex = Hex::new(zone.rule.a, zone.rule.b);
-                [
-                    ground.layout.site(hex),
-                    hex.centre(ground.layout.hex_size()),
-                ]
-            });
-        if shrines.any(|point| !clear_of(point.map(f64::from), SHRINE_CLEAR)) {
-            return false;
-        }
+        let zones = &ctx.ground.recipe().zones;
         // Within the world's few rings of hexes: the conversions are exact after the floor.
         let giantlands = |x: f64, z: f64| {
             let zone = ctx.zone_at(x.floor() as i32, z.floor() as i32);

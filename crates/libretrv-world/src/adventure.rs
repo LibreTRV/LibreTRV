@@ -1487,13 +1487,26 @@ impl AdventureGround {
     /// its shapes built again: for a harness visit, whose capture showed the cap. Call before the
     /// dungeons are placed; it keeps their plan.
     #[cfg(test)]
-    pub(crate) fn with_floor_capped(mut self, capped: bool) -> Self {
+    pub(crate) fn with_floor_capped(self, capped: bool) -> Self {
         if Self::floor_drawn(&self.recipe, self.seed).is_none() {
             return self;
         }
+        let formulas = self.recipe.realm == Realm::Adventure;
+        self.shaped(capped, formulas)
+    }
+
+    /// The ground with its families' shapes, as a club's world has them, in place of the official
+    /// formulas. Call before the dungeons are placed.
+    #[cfg(test)]
+    pub(crate) fn of_families(self) -> Self {
+        self.shaped(false, false)
+    }
+
+    /// The ground with its zones' shapes built again.
+    #[cfg(test)]
+    fn shaped(mut self, capped: bool, formulas: bool) -> Self {
         let (alternate_zones, _) = Self::grounds_of(&self.recipe);
         let grounds = (self.recipe.zones.iter()).chain(alternate_zones.iter().map(|(_, z)| z));
-        let formulas = self.recipe.realm == Realm::Adventure;
         self.shapes = Self::zone_shapes(grounds, &self.rows, self.seed, capped, formulas);
         self.forget();
         self.settle_plateau();
@@ -2245,11 +2258,14 @@ impl AdventureGround {
             known += 1;
             fields[known - 1].1
         };
-        let official = weights.blend([x - origin[0], z - origin[1]], zone, field, formula);
+        let within = [x - origin[0], z - origin[1]];
+        let official = weights.blend(within, zone, field, formula);
         if official.other <= 0.0 {
+            let floods = |zone: Option<usize>| zone.is_some_and(|zone| self.shapes[zone].floods);
             return Blend {
                 height: official.height,
-                sea: false,
+                // A sea's own columns are told by their zone.
+                sea: (weights.ramps(within)).any(|(zone, u)| u >= shapes::WASHED && floods(zone)),
                 spill: None,
             };
         }
@@ -2446,15 +2462,25 @@ impl AdventureGround {
             }
         } else {
             let (flat, weight) = self.flattened(x, z, blend.height);
+            let formula = zone.is_some_and(|zone| self.shapes[zone].formula);
+            let weights =
+                formula.then(|| tile.weights(|| Weights::of(self, sites, column_origin(x, z))));
             let at = SettleAt::new(
                 GroundCtx::new(self, zone),
                 Some(sites),
                 [x, z],
                 flat,
                 weight,
-            );
+            )
+            .weighed(weights.as_deref());
             let shape = self.shape_of(zone);
-            let settled = shape.settle(&at);
+            let mut settled = shape.settle(&at);
+            if weight >= 1.0 {
+                let standing = |zone: Option<usize>| self.shapes[zone?].standing;
+                // Of two zones the one further on in the recipe is made later: in the official worlds
+                // one of the two is too, by an order nobody found.
+                settled = settled.washed(zone, at.ramps(), standing, |other| other > zone);
+            }
             let height = settled.height.clamp(shape.lowest(), MAX_GROUND);
             // Its own second liquid, otherwise a neighbour's that reaches under it.
             let under = (shape.under(&at, &settled))

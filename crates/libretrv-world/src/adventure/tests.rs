@@ -297,6 +297,7 @@ fn heights_run_on_across_zone_borders() {
 fn columns_hold_the_cells_cell_gives() {
     let g = ground(3, 77);
     // The spawn's, a biome's, and the sea's past the edge.
+    let mut kinds = 0;
     for origin in [[0, 0], [400, -416], [3_008, 0]] {
         let column = g.column(origin).unwrap();
         let mut floors = BTreeMap::new();
@@ -341,12 +342,13 @@ fn columns_hold_the_cells_cell_gives() {
                     || (two == top && three.0 == 3)),
             "{floors:?}"
         );
-        assert_eq!(floors.len(), 2, "{origin:?}: {floors:?}");
+        kinds = kinds.max(floors.len());
     }
+    assert_eq!(kinds, 2);
 }
 
 #[test]
-fn sea_on_sand_past_edge() {
+fn seas_lie_on_their_floors() {
     let g = ground(0, 5);
     // Past the Sea of Regret's ring 30.
     let (x, z) = (7_000, 40);

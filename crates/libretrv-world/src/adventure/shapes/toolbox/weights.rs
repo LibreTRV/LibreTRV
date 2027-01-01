@@ -120,6 +120,14 @@ impl Weights {
         }
     }
 
+    /// The cells that reach the block column `x` and `z` into the map column, each its ground and its
+    /// ramp there: 1/2 on its outline, 1 from [`REACH`] blocks inside it, 0 from as far outside.
+    pub(crate) fn ramps(&self, [x, z]: [i32; 2]) -> impl Iterator<Item = (Option<usize>, f64)> {
+        (self.ramps.iter())
+            .map(move |ramp| (ramp.zone, ramp.at(self.origin, x, z).clamp(0.0, 1.0)))
+            .filter(|&(_, u)| u > 0.0)
+    }
+
     /// The blend at the block column `x` and `z` into the map column, of the ground `own`: `field`
     /// gives a ground's height there, `formula` whether it is a formula's.
     pub(crate) fn blend(

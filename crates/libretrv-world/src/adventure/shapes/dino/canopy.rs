@@ -29,7 +29,7 @@ pub(super) struct CanopyRow {
 
 /// The canopy of a world.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct Canopy {
+pub(in crate::adventure::shapes) struct Canopy {
     row: CanopyRow,
     cell: Cell,
     offset: [f64; 3],
@@ -52,14 +52,14 @@ impl Canopy {
     }
 
     /// Its highest cell over the floor.
-    pub(super) fn top(&self) -> i32 {
+    pub(in crate::adventure::shapes) fn top(&self) -> i32 {
         self.row.over[1]
     }
 
     /// Its run over the block column `(x, z)` whose floor lies at `floor`: a `level` run from its
     /// lowest cell left to its highest, the carve's cells between them air; none where the carve
     /// takes every cell.
-    pub(super) fn run(&self, x: i32, z: i32, floor: i32) -> Option<Add> {
+    pub(in crate::adventure::shapes) fn run(&self, x: i32, z: i32, floor: i32) -> Option<Add> {
         let [low, high] = self.row.over.map(|over| floor + over);
         let [across, up] = self.row.scale;
         let [ox, oy, oz] = self.offset;

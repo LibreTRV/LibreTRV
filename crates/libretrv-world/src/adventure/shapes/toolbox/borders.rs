@@ -87,7 +87,7 @@ impl Pieces {
 
     /// How deep `p` lies inside its outline: its distance to it, negative outside, and `most` at
     /// most either way.
-    pub(super) fn depth(&self, [x, z]: [f64; 2], most: f64) -> f64 {
+    pub(crate) fn depth(&self, [x, z]: [f64; 2], most: f64) -> f64 {
         let [low, high] = self.bounds;
         let outside = |v: f64, axis: usize| v < low[axis] - most || v > high[axis] + most;
         if outside(x, 0) || outside(z, 1) {

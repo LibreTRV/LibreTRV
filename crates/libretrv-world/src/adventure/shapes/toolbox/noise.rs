@@ -1,10 +1,12 @@
 //! The exe's noise nodes the families and the Drowned World's tint use: the 2D and 3D simplex
 //! kernels, and the `simplex` node's summed octaves on the plane and in space. Also the
 //! `sampler` with its ramp (offset, scale, a [`Curve`], output range), `flow` (simplex with turned
-//! gradients), and the nearest point of `cellular3d` and `cellular2d`. Also `bomb` (rotated copies
-//! of a child stamped around jittered points) and the `parametric` `spiral`.
+//! gradients), and the nearest points of `cellular3d` and `cellular2d`. Also `bomb` (rotated copies
+//! of a child stamped around jittered points) and the `parametric` `spiral`. Its `texture` node reads
+//! a picture of the official server's; a [`Pattern`] of our own stands in for it.
 
-use super::detmath32::{atan2f, cosf, lnf, powf, sin_cos, sinf};
+use super::detmath32::{atan2f, cosf, expf, lnf, powf, sin_cos, sinf};
+use super::pattern::Pattern;
 use crate::zones::worley;
 
 /// Perlin's permutation, which the exe reads twice over (`0x141364580`).
@@ -94,8 +96,25 @@ const GRAD2: [[f64; 2]; 8] = [
 const FLOW_ANGLE: f32 = 1.0;
 const FLOW_TURN: f32 = f32::from_bits(0x3FD9_999A);
 
-/// The `log` ramp's factor `e - 1` (`0x141164ad0`).
+/// The `log` ramp's factor `e - 1` and the `exp` ramp's `1 / (e - 1)` (`0x141164ad0`,
+/// `0x141164ac8`).
 const LOG: f32 = f32::from_bits(0x3FDB_F0A8);
+const EXP: f32 = f32::from_bits(0x3F14_FC6D);
+
+/// The `island` ramp's height and place of the coast's top, and the powers under and over it: at a
+/// parameter of 0, and how each moves with it (`0x141164af0`, `0x141164b00`).
+const ISLAND: [f32; 4] = [
+    f32::from_bits(0x3F00_0000),
+    f32::from_bits(0x3F33_3333),
+    f32::from_bits(0x4140_0000),
+    f32::from_bits(0x3EAA_AAAB),
+];
+const ISLAND_MOVES: [f32; 4] = [
+    f32::from_bits(0x3ECC_CCCC),
+    f32::from_bits(0x3E4C_CCCC),
+    f32::from_bits(0x4150_0000),
+    f32::from_bits(0xBE08_8889),
+];
 
 /// The xorshift's float step 2^-32 and half step 2^-33, and `bomb`'s angle scale 2π
 /// (`0x1410e77b4`, `0x1410e77b0`, `0x141235130`).
@@ -285,7 +304,8 @@ pub(crate) fn simplex3(x: f64, y: f64, z: f64) -> f64 {
 }
 
 /// The `simplex` node: `octaves` octaves of the kernel. Each is at `lacunarity` times the last's
-/// frequency, its amplitude divided by `divisor` once more. They are summed (`KOctaveMode` sum).
+/// frequency, its amplitude divided by `divisor` once more. They are summed, or their absolute
+/// values are (`KOctaveMode`).
 /// The result is in -1 to 1 whatever the count (the exe does not normalise the sum, so more octaves
 /// overshoot a little).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -293,6 +313,8 @@ pub(crate) struct Simplex {
     pub(crate) octaves: i32,
     pub(crate) divisor: f32,
     pub(crate) lacunarity: f32,
+    /// Whether it sums the octaves' absolute values.
+    pub(crate) absolute: bool,
 }
 
 impl Default for Simplex {
@@ -302,6 +324,7 @@ impl Default for Simplex {
             octaves: 1,
             divisor: DIVISOR,
             lacunarity: LACUNARITY,
+            absolute: false,
         }
     }
 }
@@ -320,7 +343,7 @@ impl Simplex {
         let (mut acc, mut amp) = (0.0f64, 1.0f64);
         for _ in 0..self.octaves.max(0) {
             let v = (simplex2(f64::from(x), f64::from(y)) / amp) as f32;
-            acc += f64::from(v);
+            acc += f64::from(if self.absolute { v.abs() } else { v });
             (x, y) = (x * self.lacunarity, y * self.lacunarity);
             amp *= f64::from(self.divisor);
         }
@@ -333,7 +356,7 @@ impl Simplex {
         let (mut acc, mut amp) = (0.0f64, 1.0f64);
         for _ in 0..self.octaves.max(0) {
             let v = (simplex3(f64::from(x), f64::from(y), f64::from(z)) / amp) as f32;
-            acc += f64::from(v);
+            acc += f64::from(if self.absolute { v.abs() } else { v });
             (x, y, z) = (
                 x * self.lacunarity,
                 y * self.lacunarity,
@@ -387,9 +410,16 @@ pub(crate) fn cellular3(a: f32, b: f32) -> f32 {
     (worley::nearest_distance([a.into(), b.into(), 0.0], 0) * 0.5) as f32
 }
 
+/// The `cellular3d` node of order 2 on the plane: how much farther the second nearest point lies than
+/// the nearest, 0 on the edges between two points' cells to about 2.
+pub(crate) fn cellular3_edges(a: f32, b: f32) -> f32 {
+    let [near, second] = worley::two_nearest_distances([a.into(), b.into(), 0.0], 0);
+    (second - near) as f32
+}
+
 /// The `sampler` node's ramps (`KRampShape`, `FUN_140905fa0`) that the lands use: how a noise moved
-/// to 0..1 is bent. An input past the ends runs on along its curve; only the mirrored curve holds
-/// both ends, and the logarithm the low one.
+/// to 0..1 is bent. An input past the ends runs on along its curve; only the mirrored curve and the
+/// island hold both ends, and the logarithm and the exponential the low one.
 #[derive(Debug, Clone, Copy, PartialEq, Default, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Curve {
@@ -399,9 +429,15 @@ pub(crate) enum Curve {
     Smoothstep2x,
     /// The smoothstep over each half of 0..1.
     SmoothTwoStep,
+    SmoothTwoStep2x,
     Log,
+    Exp,
     #[serde(rename = "mirrorcurve")]
     Mirror(f32),
+    /// Stairs of this height.
+    Quantized(f32),
+    /// Nothing, then a steep coast, then a flat top.
+    Island(f32),
 }
 
 impl Curve {
@@ -416,7 +452,19 @@ impl Curve {
                 let v = (3.0 - (u + u)) * (u * u);
                 (if high { v + 1.0 } else { v }) * 0.5
             }
+            Self::SmoothTwoStep2x => smooth_two_step_2x(t),
             Self::Log => lnf((if t > 0.0 { t } else { 0.0 }) * LOG + 1.0),
+            Self::Exp => (expf(if t > 0.0 { t } else { 0.0 }) - 1.0) * EXP,
+            Self::Quantized(step) => t - t % step,
+            Self::Island(p) => {
+                let [height, coast, under, over] =
+                    std::array::from_fn(|k| ISLAND_MOVES[k] * p + ISLAND[k]);
+                if t > coast {
+                    powf(clamp01((t - coast) / (1.0 - coast)), over) * (1.0 - height) + height
+                } else {
+                    powf(clamp01(t / coast), under) * height
+                }
+            }
             Self::Mirror(power) => {
                 if t > 0.5 {
                     1.0 - powf(clamp01((1.0 - t) + (1.0 - t)), power) * 0.5
@@ -441,20 +489,27 @@ pub(crate) fn smooth_two_step_2x(t: f32) -> f32 {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Node {
     Simplex(Simplex),
+    /// The flat slice through the noise in space at 0.
+    SimplexSlice(Simplex),
     Spiral(Spiral),
     Flow(Flow),
     /// [`cellular3`].
     Cellular3,
+    /// [`cellular3_edges`].
+    Cellular3Edges,
     /// [`cellular2`].
     Cellular2,
+    Bomb(Box<Bomb>),
+    /// Ours, in place of a `texture`.
+    Pattern(Pattern),
 }
 
 impl Node {
     /// The range a parent `sampler` maps to 0..1 (slot 10).
     pub(crate) fn range(&self) -> (f32, f32) {
         match self {
-            Self::Simplex(_) | Self::Flow(_) => (-1.0, 1.0),
-            Self::Spiral(_) | Self::Cellular3 | Self::Cellular2 => (0.0, 1.0),
+            Self::Simplex(_) | Self::SimplexSlice(_) | Self::Flow(_) => (-1.0, 1.0),
+            _ => (0.0, 1.0),
         }
     }
 
@@ -462,10 +517,14 @@ impl Node {
     pub(crate) fn eval2(&self, a: f32, b: f32) -> f32 {
         match self {
             Self::Simplex(n) => n.eval2(a, b),
+            Self::SimplexSlice(n) => n.eval3(a, 0.0, b),
             Self::Spiral(n) => n.eval2(a, b),
             Self::Flow(n) => n.eval2(a, b),
             Self::Cellular3 => cellular3(a, b),
+            Self::Cellular3Edges => cellular3_edges(a, b),
             Self::Cellular2 => cellular2(a, b),
+            Self::Bomb(n) => n.eval2(a, b),
+            Self::Pattern(n) => n.at(a, b),
         }
     }
 }
@@ -479,6 +538,8 @@ pub(crate) struct Sampler {
     pub(crate) offset: [f32; 2],
     pub(crate) scale: [f32; 2],
     pub(crate) curve: Curve,
+    /// The step its input is cut down to, toward 0, if any (`KNoiseInputMorph` quantized).
+    pub(crate) step: Option<f32>,
     child: Node,
     /// The child's range, kept when it is set (as the exe's holder does).
     child_range: (f32, f32),
@@ -493,6 +554,7 @@ impl Sampler {
             offset: [0.0; 2],
             scale: [100.0; 2],
             curve: Curve::Linear,
+            step: None,
             child_range: child.range(),
             child,
         }
@@ -522,6 +584,7 @@ impl Sampler {
     pub(crate) fn eval2(&self, a: f32, b: f32) -> f32 {
         let a = (a + self.offset[0]) / self.scale[0];
         let b = (b + self.offset[1]) / self.scale[1];
+        let [a, b] = [a, b].map(|v| self.step.map_or(v, |step| v - v % step));
         let (low, high) = self.child_range;
         let t = self.curve.at((self.child.eval2(a, b) - low) / (high - low));
         (self.max - self.min) * t + self.min
@@ -738,15 +801,19 @@ mod tests {
             Curve::Smoothstep,
             Curve::Smoothstep2x,
             Curve::SmoothTwoStep,
+            Curve::SmoothTwoStep2x,
             Curve::Mirror(8.0),
         ];
-        for curve in halved.into_iter().chain([Curve::Log]) {
+        for curve in (halved.into_iter()).chain([Curve::Log, Curve::Exp, Curve::Island(0.65)]) {
             assert_eq!(curve.at(0.0), 0.0, "{curve:?}");
             assert!((curve.at(1.0) - 1.0).abs() < 1e-6, "{curve:?}");
         }
         for curve in halved {
             assert_eq!(curve.at(0.5), 0.5, "{curve:?}");
         }
+        // The coast's top of an island's curve, as Mi has it: 0.76 at 0.83.
+        assert!((Curve::Island(0.65).at(0.83) - 0.76).abs() < 1e-3);
+        assert_eq!(Curve::Quantized(0.25).at(0.7), 0.5);
         // Mi's `bend`: half of 1 - (1 - |n|)^p, about the middle.
         let bent = 0.5 * (1.0 - 0.7f32.powi(8));
         assert!((Curve::Mirror(8.0).at(0.65) - 0.5 - bent).abs() < 1e-6);

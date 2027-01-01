@@ -64,6 +64,7 @@ impl Mask {
             octaves: row.octaves,
             divisor: row.divisor,
             lacunarity: row.lacunarity,
+            absolute: false,
         };
         let (side, [sx, sz]) = SAMPLE;
         let point = |v: i32| v as f32 / row.scale;
