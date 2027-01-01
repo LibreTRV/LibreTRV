@@ -311,3 +311,26 @@ lands:
     bare: true
     standing: {liquid: painwater, level: 60}
     shifted: {noise: [2, 600, 600], to: [4.6, 21]}
+
+  # Blazing Emberlands: flat ground, channels of lava, and pillars of six in 48 hexagons, the highest of our pattern.
+  dragon01:
+    shifted: {noise: [2, 600, 600], to: [67.5, 72.5]}
+    fixed:
+      hollows:
+        - line:
+            noise: {noise: [2, 50, 50], octaves: [0.13792, 1.88], to: [-1, 1]}
+            at: 0.1
+            width: 0.15
+            rough: {noise: [1, 10, 10], to: [-0.1, 0.1]}
+          beds: [[1, 68]]
+          fill: lava
+          level: 69
+          open: !steps [[1, 74], [0.75, 80]]
+      pillars: {stand: {hexagons: 100, to: [0, 1]}, over: 0.845, top: {noise: [1, 100, 100], to: [77, 82]}, keep_out: 8}
+
+  # Data Spires and Luminopolis: squares of 40 blocks on stairs of 1.4, and towers of 10 by 10 over them. Where the streets
+  # of plasma run is ours (data/shapes/neon.yaml); the official streets are a picture.
+  neoncity01:
+    shifted: !highest
+      - {noise: [2, 400, 400], squares: 0.1, to: [61.6, 75.5], curve: !quantized 0.1}
+      - {noise: [2, 100, 100], squares: 0.1, to: [-40.5, 88.66], curve: !quantized 0.001}

@@ -122,7 +122,7 @@ struct Tally {
     steps_on_10: u64,
     cells: u64,
     cells_flat: u64,
-    modes: [u64; 11],
+    cells_on_level: u64,
     dlevels: [u64; 5],
     squares: u64,
     raised: Vec<i32>,
@@ -218,8 +218,7 @@ impl Tally {
             modes.insert(at, top);
             self.cells += 1;
             self.cells_flat += u64::from(2 * n >= heights.len());
-            let k = LEVELS.iter().position(|&level| level == top);
-            self.modes[k.unwrap_or(10)] += 1;
+            self.cells_on_level += u64::from(LEVELS.contains(&top));
         }
         for (&[i, j], &m) in &modes {
             for n in [[i + 1, j], [i, j + 1]] {
@@ -313,12 +312,7 @@ impl Tally {
             1.0,
         );
         share("cells_flat_share", self.cells_flat, self.cells, 1.0);
-        share(
-            "modes_in_level_set",
-            self.cells - self.modes[10],
-            self.cells,
-            1.0,
-        );
+        share("modes_in_level_set", self.cells_on_level, self.cells, 1.0);
         share("raised2_share", self.raised2, self.squares, 1.0);
         share(
             "raised_nb_raised",
@@ -340,9 +334,6 @@ impl Tally {
                 .map(|&n| scale * n as f64 / all as f64)
                 .collect()
         };
-        if self.cells > 0 {
-            m.set("mode_hist", shares(&self.modes, 1.0)[..10].to_vec());
-        }
         if self.dlevels.iter().sum::<u64>() > 0 {
             m.set("nb_dlevel_pct", shares(&self.dlevels, 100.0));
         }
@@ -409,8 +400,8 @@ fn channel_floor_takes_plasma() {
             .with_dungeons(made_up_kits())
             .with_lots(Data::builtin());
         let [sx, sz] = g.spawn_column();
-        for x in (sx - 400..sx + 400).step_by(3) {
-            for z in (sz - 400..sz + 400).step_by(3) {
+        for x in (sx - 600..sx + 600).step_by(3) {
+            for z in (sz - 600..sz + 600).step_by(3) {
                 let natural = g.natural_at(x, z);
                 let flush = natural
                     .wet
