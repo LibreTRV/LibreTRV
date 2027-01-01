@@ -35,7 +35,7 @@ const TERMS: [f64; 18] = [
 /// The sine and cosine of `x`: `x` less the nearest multiple `k` of π/2, the Taylor sums on the
 /// rest, swapped and signed by `k`'s quadrant. Accurate where `|x| < 2^20 * π/2`; beyond it still
 /// the same on every machine.
-fn sin_cos(x: f64) -> (f64, f64) {
+pub(super) fn sin_cos(x: f64) -> (f64, f64) {
     if !x.is_finite() {
         return (f64::NAN, f64::NAN);
     }
@@ -71,6 +71,11 @@ pub(crate) fn cosf(x: f32) -> f32 {
 /// `atan2f(y, x)`: the angle of `(x, y)` from the x axis, in -π to π.
 pub(crate) fn atan2f(y: f32, x: f32) -> f32 {
     detmath::atan2(f64::from(y), f64::from(x)) as f32
+}
+
+/// `logf(x)`.
+pub(crate) fn lnf(x: f32) -> f32 {
+    detmath::ln(f64::from(x)) as f32
 }
 
 /// `powf(base, power)` for a base of 0 or more; NaN for a negative base.

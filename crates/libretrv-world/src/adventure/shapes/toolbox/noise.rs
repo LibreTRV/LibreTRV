@@ -1,10 +1,11 @@
 //! The exe's noise nodes the families and the Drowned World's tint use: the 2D and 3D simplex
 //! kernels, and the `simplex` node's summed octaves on the plane and in space. Also the
-//! `sampler` with its linear ramp (offset, scale, output range), and the `smoothtwostep2x`
-//! ramp's curve. Also `bomb` (rotated copies of a child stamped around jittered points) and the
-//! `parametric` `spiral`.
+//! `sampler` with its ramp (offset, scale, a [`Curve`], output range), `flow` (simplex with turned
+//! gradients), and the nearest point of `cellular3d` and `cellular2d`. Also `bomb` (rotated copies
+//! of a child stamped around jittered points) and the `parametric` `spiral`.
 
-use super::detmath32::{atan2f, cosf, powf, sinf};
+use super::detmath32::{atan2f, cosf, lnf, powf, sin_cos, sinf};
+use crate::zones::worley;
 
 /// Perlin's permutation, which the exe reads twice over (`0x141364580`).
 const PERM: [u8; 256] = [
@@ -57,6 +58,32 @@ const S3_SCALE: f64 = 32.0;
 /// constructor).
 const DIVISOR: f32 = f32::from_bits(0x3FF0_A3D7);
 const LACUNARITY: f32 = f32::from_bits(0x4008_D3AF);
+
+/// The flow kernel's skew, unskew and third corner (Gustavson's, in fewer digits than the simplex
+/// kernel's) and scale (`0x141148040`, `0x141148028`, `0x141148050`, `0x141148068`).
+const R2_F2: f64 = f64::from_bits(0x3FD7_6CF5_CFD8_F95F);
+const R2_G2: f64 = f64::from_bits(0x3FCB_0CB1_7400_D8C3);
+const R2_X2: f64 = f64::from_bits(0x3FE2_79A7_45FF_939E);
+const R2_SCALE: f64 = 40.0;
+
+/// The eight gradients the flow kernel turns (`0x14135e920`).
+const GRAD2: [[f64; 2]; 8] = [
+    [-1.0, -1.0],
+    [1.0, 0.0],
+    [-1.0, 0.0],
+    [1.0, 1.0],
+    [-1.0, 1.0],
+    [0.0, -1.0],
+    [0.0, 1.0],
+    [1.0, -1.0],
+];
+
+/// The `flow` node's first angle and how much an octave's turns on the next (its constructor).
+const FLOW_ANGLE: f32 = 1.0;
+const FLOW_TURN: f32 = f32::from_bits(0x3FD9_999A);
+
+/// The `log` ramp's factor `e - 1` (`0x141164ad0`).
+const LOG: f32 = f32::from_bits(0x3FDB_F0A8);
 
 /// The xorshift's float step 2^-32 and half step 2^-33, and `bomb`'s angle scale 2π
 /// (`0x1410e77b4`, `0x1410e77b0`, `0x141235130`).
@@ -129,6 +156,66 @@ pub(crate) fn simplex2(x: f64, y: f64) -> f64 {
     let gi2 = perm(perm(jj + 1) + 1 + ii) % 12;
     let n2 = corner((0.5 - x2 * x2) - y2 * y2, gi2, x2, y2);
     ((n1 + n0) + n2) * S2_SCALE
+}
+
+/// 2D simplex whose gradients are turned, `FUN_140806990` (Gustavson's `srdnoise2`), `turn` the
+/// angle's sine and cosine; within 0.6 of 0.
+fn flow2(x: f64, y: f64, (sin, cos): (f64, f64)) -> f64 {
+    let s = (x + y) * R2_F2;
+    let i = fastfloor(s + x);
+    let j = fastfloor(s + y);
+    let t = f64::from(j.wrapping_add(i)) * R2_G2;
+    let x0 = x - (f64::from(i) - t);
+    let y0 = y - (f64::from(j) - t);
+    let (i1, j1) = if x0 > y0 { (1, 0) } else { (0, 1) };
+    let x1 = (x0 - f64::from(i1)) + R2_G2;
+    let y1 = (y0 - f64::from(j1)) + R2_G2;
+    let (ii, jj) = (i & 0xFF, j & 0xFF);
+    let corner = |x: f64, y: f64, hash: i32| {
+        let t = (0.5 - x * x) - y * y;
+        if t < 0.0 {
+            return 0.0;
+        }
+        let [gx, gy] = GRAD2[(hash & 7) as usize];
+        let (tx, ty) = (gx * cos - gy * sin, gy * cos + gx * sin);
+        let t = t * t;
+        (ty * y + tx * x) * (t * t)
+    };
+    let n0 = corner(x0, y0, perm(perm(jj) + ii));
+    let n1 = corner(x1, y1, perm(perm(jj + j1) + ii + i1));
+    let n2 = corner(x0 - R2_X2, y0 - R2_X2, perm(perm(jj + 1) + 1 + ii));
+    ((n1 + n0) + n2) * R2_SCALE
+}
+
+/// The squared distance from the point to the nearest of one jittered point per unit square, of
+/// the four squares next to it, `FUN_1408097c0` (Gustavson's GLSL `cellular2x2`).
+pub(crate) fn cellular2(a: f32, b: f32) -> f32 {
+    const K: f32 = f32::from_bits(0x3E12_4925);
+    const HALF_K: f32 = f32::from_bits(0x3D92_4925);
+    const JITTER: f32 = f32::from_bits(0x3F4C_CCCD);
+    let floor = |v: f32| {
+        // Within a world's units: the conversions are exact.
+        let t = v as i32 as f32;
+        if v < t { t - 1.0 } else { t }
+    };
+    let modulo = |v: f32, n: f32| v - floor(v / n) * n;
+    let (fa, fb) = (floor(a), floor(b));
+    let (ia, ib) = (modulo(fa, 289.0), modulo(fb, 289.0));
+    let (ra, rb) = (a - fa, b - fb);
+    let permuted = |v: f32| modulo((1.0 + 34.0 * v) * v, 289.0);
+    let corner = |da: f32, db: f32| {
+        let p = permuted((ib + permuted(ia + da)) + db);
+        let ox = HALF_K + K * modulo(p, 7.0);
+        let oy = modulo(floor(K * p), 7.0) * K + HALF_K;
+        let dx = JITTER * ox + (ra + (-0.5 - da));
+        let dy = oy * JITTER + (rb + (-0.5 - db));
+        dy * dy + dx * dx
+    };
+    let least = |a: f32, b: f32| if a < b { a } else { b };
+    least(
+        least(corner(1.0, 1.0), corner(1.0, 0.0)),
+        least(corner(0.0, 1.0), corner(0.0, 0.0)),
+    )
 }
 
 /// 3D simplex, `FUN_140908110` (Gustavson's), in -1 to 1.
@@ -247,6 +334,93 @@ impl Simplex {
     }
 }
 
+/// The `flow` node on the plane: `octaves` octaves of [`flow2`], each turned further.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Flow {
+    divisor: f32,
+    lacunarity: f32,
+    /// Each octave's angle's sine and cosine.
+    turns: Vec<(f64, f64)>,
+}
+
+impl Flow {
+    pub(crate) fn new(octaves: u8, lacunarity: f32, divisor: f32) -> Self {
+        let mut angle = f64::from(FLOW_ANGLE);
+        let turns = (0..octaves).map(|_| {
+            let turn = sin_cos(angle);
+            angle *= f64::from(FLOW_TURN);
+            turn
+        });
+        Self {
+            divisor,
+            lacunarity,
+            turns: turns.collect(),
+        }
+    }
+
+    pub(crate) fn eval2(&self, x: f32, y: f32) -> f32 {
+        let (mut x, mut y) = (x, y);
+        let (mut acc, mut amp) = (0.0f64, 1.0f64);
+        for &turn in &self.turns {
+            acc += f64::from((flow2(f64::from(x), f64::from(y), turn) / amp) as f32);
+            (x, y) = (x * self.lacunarity, y * self.lacunarity);
+            amp *= f64::from(self.divisor);
+        }
+        acc as f32
+    }
+}
+
+/// The `cellular3d` node of order 1 on the plane, which is the flat slice through space at 0: half
+/// the distance to the nearest point, 0 to about 1.3.
+pub(crate) fn cellular3(a: f32, b: f32) -> f32 {
+    (worley::nearest_distance([a.into(), b.into(), 0.0], 0) * 0.5) as f32
+}
+
+/// The `sampler` node's ramps (`KRampShape`, `FUN_140905fa0`): how a noise moved to 0..1 is bent.
+/// An input past the ends runs on along its curve; only the mirrored curve holds both ends, and the
+/// logarithm the low one. The power takes none under 0.
+#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Curve {
+    #[default]
+    Linear,
+    Smoothstep,
+    Smoothstep2x,
+    /// The smoothstep over each half of 0..1.
+    SmoothTwoStep,
+    SmoothTwoStep2x,
+    Log,
+    Pow(f32),
+    #[serde(rename = "mirrorcurve")]
+    Mirror(f32),
+}
+
+impl Curve {
+    pub(crate) fn at(self, t: f32) -> f32 {
+        match self {
+            Self::Linear => t,
+            Self::Smoothstep => (3.0 - (t + t)) * (t * t),
+            Self::Smoothstep2x => (((t * 6.0 - 15.0) * t) + 10.0) * ((t * t) * t),
+            Self::SmoothTwoStep => {
+                let high = t > 0.5;
+                let u = if high { (t + t) - 1.0 } else { t + t };
+                let v = (3.0 - (u + u)) * (u * u);
+                (if high { v + 1.0 } else { v }) * 0.5
+            }
+            Self::SmoothTwoStep2x => smooth_two_step_2x(t),
+            Self::Log => lnf((if t > 0.0 { t } else { 0.0 }) * LOG + 1.0),
+            Self::Pow(power) => powf(t, power),
+            Self::Mirror(power) => {
+                if t > 0.5 {
+                    1.0 - powf(clamp01((1.0 - t) + (1.0 - t)), power) * 0.5
+                } else {
+                    powf(clamp01(t + t), power) * 0.5
+                }
+            }
+        }
+    }
+}
+
 /// The `sampler` ramp `smoothtwostep2x` (`KRampShape`, `FUN_140905fa0`): a quintic over each half
 /// of 0..1.
 pub(crate) fn smooth_two_step_2x(t: f32) -> f32 {
@@ -261,14 +435,19 @@ pub(crate) fn smooth_two_step_2x(t: f32) -> f32 {
 pub(crate) enum Node {
     Simplex(Simplex),
     Spiral(Spiral),
+    Flow(Flow),
+    /// [`cellular3`].
+    Cellular3,
+    /// [`cellular2`].
+    Cellular2,
 }
 
 impl Node {
     /// The range a parent `sampler` maps to 0..1 (slot 10).
     pub(crate) fn range(&self) -> (f32, f32) {
         match self {
-            Self::Simplex(_) => (-1.0, 1.0),
-            Self::Spiral(_) => (0.0, 1.0),
+            Self::Simplex(_) | Self::Flow(_) => (-1.0, 1.0),
+            Self::Spiral(_) | Self::Cellular3 | Self::Cellular2 => (0.0, 1.0),
         }
     }
 
@@ -277,31 +456,36 @@ impl Node {
         match self {
             Self::Simplex(n) => n.eval2(a, b),
             Self::Spiral(n) => n.eval2(a, b),
+            Self::Flow(n) => n.eval2(a, b),
+            Self::Cellular3 => cellular3(a, b),
+            Self::Cellular2 => cellular2(a, b),
         }
     }
 }
 
-/// The `sampler` node with a linear ramp: its child read at `(p + offset) / scale` (each axis),
-/// mapped from the child's range to 0..1, then to `min` to `max`.
+/// The `sampler` node: its child read at `(p + offset) / scale` (each axis), mapped from the
+/// child's range to 0..1, bent by its curve, then mapped to `min` to `max`.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Sampler {
     pub(crate) min: f32,
     pub(crate) max: f32,
     pub(crate) offset: [f32; 2],
     pub(crate) scale: [f32; 2],
+    pub(crate) curve: Curve,
     child: Node,
     /// The child's range, kept when it is set (as the exe's holder does).
     child_range: (f32, f32),
 }
 
 impl Sampler {
-    /// A sampler of `child` with the exe's defaults: output 0..1, offset 0, scale 100.
+    /// A sampler of `child` with the exe's defaults: output 0..1, offset 0, scale 100, linear.
     pub(crate) fn new(child: Node) -> Self {
         Self {
             min: 0.0,
             max: 1.0,
             offset: [0.0; 2],
             scale: [100.0; 2],
+            curve: Curve::Linear,
             child_range: child.range(),
             child,
         }
@@ -324,11 +508,15 @@ impl Sampler {
         Self { offset, ..self }
     }
 
+    pub(crate) fn curve(self, curve: Curve) -> Self {
+        Self { curve, ..self }
+    }
+
     pub(crate) fn eval2(&self, a: f32, b: f32) -> f32 {
         let a = (a + self.offset[0]) / self.scale[0];
         let b = (b + self.offset[1]) / self.scale[1];
         let (low, high) = self.child_range;
-        let t = (self.child.eval2(a, b) - low) / (high - low);
+        let t = self.curve.at((self.child.eval2(a, b) - low) / (high - low));
         (self.max - self.min) * t + self.min
     }
 }
@@ -524,6 +712,40 @@ mod tests {
         }
     }
 
+    /// The cellular nodes and `flow` against the probe port, which ran beside the exe's own code:
+    /// the same to the bit.
+    #[test]
+    fn cells_and_flow_match_exe_port_bits() {
+        let flow = Flow::new(3, 1.13792, 0.88);
+        for (a, b, bits) in CELLS {
+            let got = [cellular3(a, b), cellular2(a, b), flow.eval2(a, b)].map(f32::to_bits);
+            assert_eq!(got, bits, "{a} {b}");
+        }
+    }
+
+    /// Every curve runs from 0 to 1, and the halved ones stand at 1/2 in the middle.
+    #[test]
+    fn curves_run_from_end_to_end() {
+        let halved = [
+            Curve::Linear,
+            Curve::Smoothstep,
+            Curve::Smoothstep2x,
+            Curve::SmoothTwoStep,
+            Curve::SmoothTwoStep2x,
+            Curve::Mirror(8.0),
+        ];
+        for curve in halved.into_iter().chain([Curve::Log, Curve::Pow(2.0)]) {
+            assert_eq!(curve.at(0.0), 0.0, "{curve:?}");
+            assert!((curve.at(1.0) - 1.0).abs() < 1e-6, "{curve:?}");
+        }
+        for curve in halved {
+            assert_eq!(curve.at(0.5), 0.5, "{curve:?}");
+        }
+        // Mi's `bend`: half of 1 - (1 - |n|)^p, about the middle.
+        let bent = 0.5 * (1.0 - 0.7f32.powi(8));
+        assert!((Curve::Mirror(8.0).at(0.65) - 0.5 - bent).abs() < 1e-6);
+    }
+
     /// `bomb` over `spiral` against the probe port, which calls libm where this one calls
     /// `detmath32`: the same within a few `f32` units.
     #[test]
@@ -573,6 +795,14 @@ mod tests {
         (-1.5, 3.5, 0.6, [0xBF29_3731, 0xBF14_177A]),
         (-0.4, 0.6, -0.8, [0xBDA0_7271, 0xBEDC_9C93]),
         (-6.6, 3.6, -1.5, [0x3EB9_68CB, 0x3EFF_0074]),
+    ];
+    const CELLS: [(f32, f32, [u32; 3]); 6] = [
+        (0.3, 0.4, [0x3EED_E32B, 0x3CB6_3AED, 0xBF21_F768]),
+        (2.7, -1.2, [0x3E81_7E0E, 0x3E93_39DF, 0x3D3F_A2D6]),
+        (-5.5, 3.25, [0x3EA2_B0A3, 0x3E0E_9389, 0x3D55_9784]),
+        (10.1, 10.9, [0x3F46_2B79, 0x3E71_94B7, 0xBE6B_E915]),
+        (-17.3, -2.05, [0x3F06_3524, 0x3DCB_3B66, 0x3F6E_D0F0]),
+        (123.4, -567.8, [0x3EFE_4401, 0x3E2F_F637, 0x3F04_1C01]),
     ];
     const BOMBS: [(f32, f32, [f32; 2]); 6] = [
         (0.3, 0.4, [0.148_343_95, 0.532_328_5]),

@@ -4,7 +4,7 @@ mod hex;
 mod rng;
 mod table;
 mod warp;
-mod worley;
+pub(crate) mod worley;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};

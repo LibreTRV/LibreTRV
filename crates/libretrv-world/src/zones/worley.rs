@@ -1,6 +1,6 @@
-//! Worley's cellular noise as the client runs it for weighted zones (`FUN_140808c80` and
-//! `FUN_140808440`): Worley's 1996 sample
-//! code with a seed added to each cube's hash.
+//! Worley's cellular noise as the client runs it for weighted zones and its noise library for the
+//! `cellular3d` node (`FUN_140808c80` and `FUN_140808440`): Worley's 1996 sample code with a seed
+//! added to each cube's hash.
 
 /// The feature count of a unit cube by the top byte of its hash, the exe's table at
 /// `DAT_14135ECB0` (Worley's Poisson table, 256 entries summing to 665).
@@ -17,6 +17,9 @@ const POISSON: [u8; 256] = [
 
 /// Worley's density adjustment: the point is scaled by it before the cubes are found.
 const DENSITY: f64 = 0.39815;
+
+/// One over the density adjustment (`0x1411481f0`): what scales a distance back.
+const SPREAD: f64 = f64::from_bits(0x4004_17CA_3F55_39E6);
 
 /// The cube hash's multipliers for x, y and z.
 const HASH: [u32; 3] = [702_395_077, 915_488_749, 2_120_969_693];
@@ -36,11 +39,23 @@ fn cube(v: f64) -> i32 {
     if v < 0.0 { t.wrapping_sub(1) } else { t }
 }
 
-/// The id of the feature point nearest to `point` (in noise units, before the density
-/// adjustment), for `seed`. Squared Euclidean distance; the first feature wins a tie, and the
-/// cubes are visited in the exe's order, the point's own first.
+/// The id of the feature point nearest to `point`, for `seed` ([`nearest`]).
 #[must_use]
 pub(crate) fn nearest_id(point: [f64; 3], seed: u32) -> u32 {
+    nearest(point, seed).id
+}
+
+/// The distance from `point` to the feature point nearest to it, for `seed`, in noise units: its
+/// root taken in `f32`, as the exe's.
+#[must_use]
+pub(crate) fn nearest_distance(point: [f64; 3], seed: u32) -> f64 {
+    f64::from((nearest(point, seed).dist as f32).sqrt()) * SPREAD
+}
+
+/// The feature point nearest to `point` (in noise units, before the density adjustment), for
+/// `seed`. Squared Euclidean distance; the first feature wins a tie, and the cubes are visited in
+/// the exe's order, the point's own first.
+fn nearest(point: [f64; 3], seed: u32) -> Nearest {
     let p = [point[0] * DENSITY, point[1] * DENSITY, point[2] * DENSITY];
     let c = [cube(p[0]), cube(p[1]), cube(p[2])];
     let mut best = Nearest {
@@ -100,10 +115,10 @@ pub(crate) fn nearest_id(point: [f64; 3], seed: u32) -> u32 {
             best.cube([c[0] + d[0], c[1] + d[1], c[2] + d[2]], p, seed);
         }
     }
-    best.id
+    best
 }
 
-/// The nearest feature found so far.
+/// The nearest feature found so far, its squared distance in cubes.
 struct Nearest {
     dist: f64,
     id: u32,
