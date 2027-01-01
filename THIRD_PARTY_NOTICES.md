@@ -141,3 +141,5 @@ DEALINGS IN THE SOFTWARE.
   rates, cited by page in `data/`. No wiki text is copied beyond short quotes.
 - Norbyte/lslib (MIT), commit `6f5f6987d10d8485876b8368431c948e4dea4f83`: the Granny curve formats
   (`LSLib/Granny/Model/CurveData`), restated in `crates/libretrv-content/src/granny/curve.rs`.
+- Mi (Discord: mi.2), "How Trove builds its worlds", 31 December 2026: the formulas of the official world generator's
+  hills, caves, borders and liquids, restated in `data/shapes/` and `crates/libretrv-world/src/adventure/shapes`.
