@@ -1,8 +1,8 @@
 //! Per-biome ground shapes: each zone's ground comes
 //! from a [`Shape`], built from its row of `data/shapes/<family>.yaml` ([`data`]), or in an adventure
-//! world from its land's row of data/shapes/formulas.yaml, if it has one ([`formula`]); a zone no
-//! family holds (the sea, the Radiant Ruins' land) takes the legacy shape of its data/biomes.yaml
-//! `ground` row ([`legacy::Legacy`]).
+//! world from its land's row of data/shapes/formulas.yaml, if it has one ([`formula`]); any other zone
+//! that no family holds (the sea of other worlds, the Radiant Ruins' land) takes the legacy shape of its
+//! data/biomes.yaml `ground` row ([`legacy::Legacy`]).
 
 use std::any::Any;
 use std::cell::{OnceCell, RefCell};
