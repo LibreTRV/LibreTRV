@@ -237,37 +237,6 @@ impl Extra for Candoria {
             [pct(low_frost, all().filter(|c| c.frost).count(), 0.0)],
         );
 
-        // The ground's heights (its top, the bed under a lake), the dry ground's steps.
-        let tops: Vec<i32> = all().map(|c| c.top).collect();
-        m.set(
-            "h_q05_25_50_75_95",
-            quantiles(tops.clone(), &[0.05, 0.25, 0.5, 0.75, 0.95]),
-        );
-        let mean = tops.iter().map(|&h| f64::from(h)).sum::<f64>() / n.max(1) as f64;
-        let var = tops
-            .iter()
-            .map(|&h| (f64::from(h) - mean).powi(2))
-            .sum::<f64>()
-            / n.max(1) as f64;
-        m.set("h_sd", [var.sqrt()]);
-        let (mut steps, mut flat, mut dry_n) = ([0usize; 3], 0, 0);
-        for cols in &worlds {
-            let top = |x: i32, z: i32| cols.get(&[x, z]).filter(|c| !c.wet()).map(|c| c.top);
-            for (&[x, z], col) in cols.iter().filter(|(_, c)| !c.wet()) {
-                dry_n += 1;
-                for next in [top(x + 1, z), top(x, z + 1)].into_iter().flatten() {
-                    let step = (next - col.top).abs();
-                    steps[usize::from(step >= 1) + usize::from(step >= 4)] += 1;
-                }
-                let around = [top(x + 1, z), top(x - 1, z), top(x, z + 1), top(x, z - 1)];
-                flat += usize::from(around.iter().all(|&h| h == Some(col.top)));
-            }
-        }
-        let pairs = steps.iter().sum();
-        m.set("flat_pct", [pct(flat, dry_n, 0.0)]);
-        m.set("slope_0_pct", [pct(steps[0], pairs, 0.0)]);
-        m.set("cliff_pairs_ge4_pct", [pct(steps[2], pairs, 0.0)]);
-
         // The cave band.
         let caves: Vec<(&Col, [i32; 3])> = all()
             .filter_map(|c| c.cave().map(|cave| (c, cave)))
@@ -331,10 +300,6 @@ impl Extra for Candoria {
                 }
             }
         }
-        m.set(
-            "peaks_ge140_per_100k",
-            [1e5 * peaks.len() as f64 / n.max(1) as f64],
-        );
         let tops: Vec<i32> = peaks.iter().map(|&(_, _, top)| top).collect();
         if let (Some(&low), Some(&high)) = (tops.iter().min(), tops.iter().max()) {
             m.set("peak_tops", [f64::from(low), f64::from(high)]);
