@@ -437,6 +437,8 @@ fn stored_boxes_become_one_kind() {
     drop(store);
     // As the store before it left them.
     let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch("DROP TABLE commons_takes; DROP TABLE commons_items")
+        .unwrap();
     conn.pragma_update(None, "user_version", 54).unwrap();
     drop(conn);
     let mut store = Store::open(&path).unwrap();

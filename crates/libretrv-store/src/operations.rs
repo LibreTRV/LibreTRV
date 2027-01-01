@@ -37,7 +37,7 @@ pub const GIFT_ALL_ACTION: &str = "claims.grant_all";
 const KEPT: [&str; 3] = ["wallet_ledger", "trade_log", "market_log"];
 /// What [`Store::reset_everyone`] empties beside the profiles: what players built, and what they
 /// are to one another.
-const SHARED: [&str; 19] = [
+const SHARED: [&str; 21] = [
     "club_accounts",
     "club_blocks",
     "club_chest_items",
@@ -52,6 +52,8 @@ const SHARED: [&str; 19] = [
     "club_zones",
     "clubs",
     "code_redemptions",
+    "commons_items",
+    "commons_takes",
     "contest_standings",
     "cornerstone_slots",
     "cornerstones",
