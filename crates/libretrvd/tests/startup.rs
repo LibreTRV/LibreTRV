@@ -7,6 +7,7 @@ use std::process::Command;
 
 use libretrv_codec::generated::exe_103_457 as wire;
 use libretrv_codec::{FoundOffsets, FramingKeyMaterial, Message, RawField, RawMessage};
+use libretrv_store::{Actor, Store};
 use libretrvd::startup::{self, KeySource, StartupError};
 use libretrvd::{Config, ConfigError};
 use tempfile::TempDir;
@@ -443,6 +444,40 @@ fn check_config_prints_verdict() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert_eq!(output.status.code(), Some(1));
     assert!(stdout.contains("world.public_world_address"), "{stdout}");
+}
+
+/// `trvd backup`, which `./libretrv update` copies the database with: a checked copy in a folder of
+/// its own, the newest three there kept and the other backups left alone.
+#[test]
+fn backup_keeps_to_its_own_folder() {
+    let fixture = Fixture::new();
+    let db = fixture.dir.path().join("trvd.db");
+    let admin = Actor::Admin { uid: 1, pid: 1 };
+    let mut store = Store::open(&db).unwrap();
+    store.accounts().allow(admin, "1000", Some("Anna")).unwrap();
+    drop(store);
+    let all = fixture.dir.path().join("backups");
+    let own = all.join("before-update");
+    std::fs::create_dir_all(&own).unwrap();
+    let old = |dir: &Path, day: u32| dir.join(format!("trvd-202601{day:02}T000000Z.db"));
+    (1..=9).for_each(|day| std::fs::write(old(&all, day), "").unwrap());
+    (1..=3).for_each(|day| std::fs::write(old(&own, day), "").unwrap());
+
+    let output = Command::new(env!("CARGO_BIN_EXE_trvd"))
+        .arg("--config")
+        .arg(fixture.config_file())
+        .args(["backup", "--into", "before-update"])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let [named, copy] = stdout.lines().collect::<Vec<_>>()[..] else {
+        panic!("{output:?}");
+    };
+    assert_eq!(Path::new(named), db);
+    assert!(Path::new(copy).starts_with(&own), "{copy}");
+    assert_eq!(Store::open(copy).unwrap().everyone().unwrap().named, 1);
+    assert!(!old(&own, 1).exists() && old(&own, 2).exists() && old(&own, 3).exists());
+    assert!((1..=9).all(|day| old(&all, day).exists()), "not its own");
 }
 
 /// Standard base64 with padding, as the content files hold it.

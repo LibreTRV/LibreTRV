@@ -6,6 +6,7 @@
 #   ./libretrv ctl ARGS...      trvctl on this server's admin socket
 #   ./libretrv proxy ADDRESS    the files for a separate proxy server holding the public address
 #   ./libretrv service          run the server as a systemd user unit instead
+#   ./libretrv update           bring that server to the newest version, and back if it won't start
 #   ./libretrv client           fetch the client that players start, for the launcher
 #
 # Everything lands in ./server (--data DIR or LIBRETRV_DATA puts it elsewhere). git ignores that
@@ -19,6 +20,8 @@ DATA=$REPO/server
 TARGET=$(readlink -m -- "${CARGO_TARGET_DIR:-$REPO/target}")
 TRVD=$TARGET/release/trvd
 TRVCTL=$TARGET/release/trvctl
+# The commit that the two were built from.
+BUILT=$TARGET/release/.built-from
 # The tunnel to the proxy server (./libretrv proxy): this machine's end and the proxy's.
 TUN_HOME=10.66.0.2
 TUN_PROXY=10.66.0.1
@@ -54,6 +57,13 @@ usage: ./libretrv [--data DIR] COMMAND ...
                       --new-keys      make new WireGuard keys for both ends
                       --off           serve without the proxy again
   service           run the server as a systemd user unit (`service --remove` undoes it)
+  update            fetch the newest version and build it while people play, warn them, copy the
+                    database and restart the service; the version from before comes back by itself
+                    when the new one does not start. Asks nothing. Run again, it goes on where it
+                    was cut short
+                      --check         only say what would come (exit status 10 when something would)
+                      --in MINUTES    how long the players are warned (5)
+                      --now           do not wait for them
   client            fetch the newest release of the client that players start (OpenTRV) and
                     serve it to the launcher; asks once for what it needs
                       --auto          look for a new release every hour (`--auto off` ends it)
@@ -466,6 +476,20 @@ build() {
 	# nice -n 39 lands at 19, the lowest priority, whatever niceness this shell was given.
 	(cd "$REPO" && env ${commit:+TRVD_COMMIT=$commit} nice -n 39 cargo build --release --locked --quiet -p libretrvd -p libretrvctl) ||
 		die "the build failed (above). A Rust older than the code needs is the usual cause: rustup update"
+	# For `update`: the checkout may go on without a build.
+	[[ -z $commit ]] || printf '%s\n' "$commit" >"$BUILT" || true
+}
+
+# An update under way (./libretrv update), or one that was cut short. While `hold` is there the
+# service runs the version from before it, kept in `old`, whatever cargo has built since.
+update_dir() { printf '%s/.update' "$DATA"; }
+held() { [[ -e $(update_dir)/hold ]]; }
+
+# Who builds by hand, and did not finish an update, wants what was built.
+forget_update() {
+	[[ -z ${LIBRETRV_UPDATING-} ]] && held || return 0
+	warn "an update was cut short before the restart; what was built now takes its place"
+	rm -rf -- "$(update_dir)"
 }
 
 # run: server/trvd.yaml from the record, then trvd
@@ -821,7 +845,14 @@ cmd_run() {
 			state_set listen "$listen"
 		fi
 	fi
-	((nobuild)) || build
+	if ((nobuild)) && held; then
+		warn "an update is not finished: this is the version from before it ($self update goes on)"
+		serve "$(update_dir)/old/trvd"
+	fi
+	if ((!nobuild)); then
+		build
+		forget_update
+	fi
 	[[ -x $TRVD && -x $TRVCTL ]] || die "trvd and trvctl are not built: $self build"
 	network_check
 	write_config
@@ -856,11 +887,16 @@ LibreTRV starts now; Ctrl-C stops it.
   configuration       $(show "$CONFIG")
 
 EOF
+	serve "$TRVD"
+}
+
+# Becomes the trvd at $1.
+serve() {
 	# As deploy/trvd.service sets them: the memory trvd frees goes back to the system.
 	export MALLOC_ARENA_MAX=${MALLOC_ARENA_MAX:-8}
 	export MALLOC_MMAP_THRESHOLD_=${MALLOC_MMAP_THRESHOLD_:-1048576}
 	export MALLOC_TRIM_THRESHOLD_=${MALLOC_TRIM_THRESHOLD_:-1048576}
-	exec "$TRVD" --config "$CONFIG"
+	exec "$1" --config "$CONFIG"
 }
 
 admin_socket() {
@@ -871,6 +907,7 @@ admin_socket() {
 
 cmd_ctl() {
 	set_config_paths
+	! held || TRVCTL=$(update_dir)/old/trvctl
 	[[ -x $TRVCTL ]] || die "trvctl is not built: $(self_cmd) build"
 	exec "$TRVCTL" --socket "$(admin_socket)" "$@"
 }
@@ -912,6 +949,10 @@ unit_quote() {
 	local v=${1//%/%%}
 	printf '"%s"' "${v//\"/\\\"}"
 }
+unit_dir() { printf '%s/systemd/user' "${XDG_CONFIG_HOME:-$HOME/.config}"; }
+unit_start() {
+	printf 'ExecStart=%s --data %s run --no-build' "$(unit_quote "$REPO/libretrv")" "$(unit_quote "$DATA")"
+}
 cmd_service() {
 	local remove=0 unitdir unit linger
 	while (($#)); do
@@ -924,7 +965,7 @@ cmd_service() {
 		shift
 	done
 	command -v systemctl >/dev/null || die "systemctl not found: the service needs systemd (or keep using $(self_cmd) run)"
-	unitdir=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
+	unitdir=$(unit_dir)
 	unit=$unitdir/libretrv.service
 	if ((remove)); then
 		systemctl --user disable --now libretrv.service 2>/dev/null || true
@@ -941,7 +982,7 @@ cmd_service() {
 	mkdir -p -- "$unitdir"
 	cat >"$unit" <<EOF
 # The LibreTRV server of $REPO, written by ./libretrv service.
-# After a git pull: ./libretrv build, then systemctl --user restart libretrv.
+# ./libretrv update brings it to the newest version.
 [Unit]
 Description=LibreTRV server (trvd)
 Documentation=file://$REPO/deploy/INSTALL.md
@@ -949,7 +990,7 @@ Documentation=file://$REPO/deploy/INSTALL.md
 [Service]
 Type=notify
 NotifyAccess=main
-ExecStart=$(unit_quote "$REPO/libretrv") --data $(unit_quote "$DATA") run --no-build
+$(unit_start)
 Restart=on-failure
 RestartSec=10
 TimeoutStartSec=300
@@ -970,6 +1011,322 @@ EOF
 			say "  to keep it running while you are logged out, and start it at boot: sudo loginctl enable-linger $USER"
 		fi
 	fi
+}
+
+# ---------------------------------------------------------------------------------------------
+# update: the newest version of the checkout's branch, for the service.
+#
+# What an update has done lies in server/.update, so that one cut short goes on when run again:
+#   old/       the binaries from before, and the configuration
+#   hold       while it is there, the service runs old/trvd (cmd_run), so a crash during the build or
+#              the countdown brings back what ran. It goes once the database is copied
+#   stage      build: nothing is changed for the server yet. start: the new version was started.
+#              back: the old one is being put back
+#   from, to   the two commits
+#   database, copy, aside   the database, its copy, and where the newer one goes on the way back
+
+UNIT=libretrv.service
+UPDATE_LOG=''
+# How long the new version has to be ready, and then to stay so, in seconds.
+READY_IN=120 READY_FOR=10
+# The copies kept in backups/before-update.
+UPDATE_COPIES=3
+# Exit statuses, beside 1 for an update that changed nothing.
+COMES=10 WENT_BACK=3 DOWN=4
+
+# Says it here and in server/update.log. The terminal may be gone.
+tell() {
+	printf '%s\n' "$*" 2>/dev/null || true
+	[[ -z $UPDATE_LOG ]] || printf '%(%F %T)T %s\n' -1 "$*" >>"$UPDATE_LOG" || true
+}
+step_get() { cat -- "$(update_dir)/$1" 2>/dev/null || true; }
+step_set() {
+	local f
+	f=$(update_dir)/$1
+	printf '%s\n' "$2" >"$f.new" && mv -f -- "$f.new" "$f"
+}
+in_repo() { git --no-pager -C "$REPO" "$@"; }
+short() { in_repo rev-parse --short "$1" 2>/dev/null || printf '%s' "$1"; }
+unit_is() { systemctl --user show -p "$1" --value "$UNIT" 2>/dev/null || true; }
+
+# Puts a file in place of another that may be running.
+put_back() { cp -p -- "$1" "$2.old" && mv -f -- "$2.old" "$2"; }
+put_back_build() {
+	local old commit
+	old=$(update_dir)/old
+	commit=$(step_get from)
+	put_back "$old/trvd" "$TRVD" && put_back "$old/trvctl" "$TRVCTL" || return 1
+	rm -f -- "$BUILT"
+	[[ ! -f $old/.built-from ]] || put_back "$old/.built-from" "$BUILT" || return 1
+	# --keep leaves alone what was edited meanwhile.
+	in_repo reset --quiet --keep "$commit" ||
+		tell "the checkout could not go back to $(short "$commit"): git reset --keep $commit"
+}
+
+# Ends an update that has changed nothing for the server yet.
+call_off() {
+	tell "$1"
+	if put_back_build; then
+		rm -rf -- "$(update_dir)"
+	else
+		tell "the binaries from before could not be put back (above). The service still has them; $(self_cmd) update goes on"
+	fi
+	exit 1
+}
+interrupted() {
+	trap '' INT TERM
+	"$(update_dir)/old/trvctl" --socket "$(admin_socket)" server shutdown --cancel >/dev/null 2>&1 || true
+	call_off "stopped; the server goes on as it was"
+}
+
+# The newest version is $1 commits ahead: says which.
+say_changes() {
+	local most=20 s=s
+	(($1 != 1)) || s=''
+	tell "$1 change$s:"
+	in_repo log --no-decorate --format='  %s' -n "$most" "$2..@{upstream}"
+	(($1 <= most)) || say "  and $(($1 - most)) more"
+}
+
+# Warns the players for $1 minutes and waits until trvd has stopped. Its exit status makes systemd
+# start it again after some seconds, so that nobody is left without a server if this script dies.
+count_down() {
+	local seconds=$(($1 * 60)) pid left
+	pid=$(unit_is MainPID)
+	tell "the players are told that the server restarts in $1 min"
+	"$(update_dir)/old/trvctl" --socket "$(admin_socket)" server shutdown --in "$seconds" --restart --yes >/dev/null ||
+		call_off "the countdown could not be started (above); $(self_cmd) update --now does without"
+	# Five minutes more for the worlds to be saved.
+	for ((left = seconds + 300; left > 0; left--)); do
+		case $(unit_is ActiveState) in
+		active | deactivating) [[ $(unit_is MainPID) == "$pid" ]] || return 0 ;;
+		*) return 0 ;;
+		esac
+		sleep 1
+	done
+	call_off "the server did not stop: somebody called the countdown off. Nothing is changed"
+}
+
+# Starts the service and waits for it to be ready, and to stay so.
+comes_up() {
+	local left ready=0
+	systemctl --user reset-failed "$UNIT" 2>/dev/null || true
+	systemctl --user start --no-block "$UNIT" || return 1
+	for ((left = READY_IN + READY_FOR; left > 0; left--)); do
+		case $(unit_is ActiveState)/$(unit_is SubState) in
+		active/*) ((++ready <= READY_FOR)) || return 0 ;;
+		failed/* | */auto-restart*) return 1 ;;
+		*) ((ready == 0 && left > READY_FOR)) || return 1 ;;
+		esac
+		sleep 1
+	done
+	return 1
+}
+
+# Puts the copy made before the restart in the database's place, the newer database aside.
+put_back_database() {
+	local db copy aside f
+	db=$(step_get database)
+	copy=$(step_get copy)
+	aside=$(step_get aside)
+	[[ -n $db && -s $copy ]] || return 1
+	if [[ -z $aside ]]; then
+		aside=${db%/*}/database-of-failed-update-$(date -u +%Y%m%dT%H%M%SZ)
+		step_set aside "$aside" || return 1
+	fi
+	mkdir -p -- "$aside" || return 1
+	for f in "$db-wal" "$db-shm" "$db"; do
+		[[ ! -e $f || -e $aside/${f##*/} ]] || mv -- "$f" "$aside/" || return 1
+	done
+	cp -- "$copy" "$db.copy" && mv -f -- "$db.copy" "$db"
+}
+
+# The new version did not come up: everything back to how it was, and the old version started.
+go_back() {
+	local old f since from to aside
+	old=$(update_dir)/old
+	from=$(short "$(step_get from)")
+	to=$(short "$(step_get to)")
+	since=$(step_get since)
+	step_set stage back
+	tell "the new version ($to) did not come up; the one from before ($from) is put back"
+	systemctl --user stop "$UNIT" || true
+	if ! put_back_build || ! put_back_database; then
+		# Without its database trvd would begin with an empty one.
+		trap - EXIT
+		tell "that failed (above), and the server is down. With that mended, $(self_cmd) update goes on"
+		tell "  the database from before: $(step_get copy)"
+		tell "  the newer one: $(step_get aside)"
+		exit "$DOWN"
+	fi
+	for f in trvd.yaml .trvd.yaml.generated libretrv.state; do
+		[[ ! -f $old/$f ]] || cp -p -- "$old/$f" "$DATA/$f" || true
+	done
+	aside=$(step_get aside)
+	rm -f -- "$(update_dir)/hold"
+	if ! comes_up; then
+		tell "the version from before does not come up either: the server is down"
+		tell "  its log: journalctl --user -u libretrv --since '$since'"
+		tell "  the newer database: $aside"
+		exit "$DOWN"
+	fi
+	rm -rf -- "$(update_dir)"
+	tell "the update failed, and the version from before ($from) runs again."
+	tell "  the log of the new version: journalctl --user -u libretrv --since '$since'"
+	tell "  what was played since the restart is lost: the database is the copy made just before it"
+	tell "  the newer database is kept: $aside"
+	tell "  the checkout is back at $from; $(self_cmd) update tries again"
+	exit "$WENT_BACK"
+}
+
+# Copies the database of the stopped server, and notes that the new version may start.
+copy_database() {
+	local out db copy
+	out=$("$TRVD" --config "$CONFIG" backup --into before-update --keep "$UPDATE_COPIES" 2>&1) || {
+		tell "$out"
+		return 1
+	}
+	db=$(sed -n 1p <<<"$out")
+	copy=$(sed -n 2p <<<"$out")
+	[[ -n $db && -s $copy ]] || return 1
+	step_set database "$db" && step_set copy "$copy" && step_set since "$(date '+%F %T')" && step_set stage start || return 1
+	tell "the database is copied to $copy"
+}
+
+# The stop, the copy and the start: nothing may cut this short.
+switch_over() {
+	trap '' INT TERM
+	trap 'systemctl --user start --no-block "$UNIT" || true' EXIT
+	tell "stopping the server"
+	systemctl --user stop "$UNIT" || true
+	if ! copy_database; then
+		tell "the database could not be copied (above), so the version from before starts again"
+		! comes_up || call_off "it runs; nothing is changed"
+		tell "it does not come up, and the server is down: journalctl --user -u libretrv"
+		exit "$DOWN"
+	fi
+	rm -f -- "$(update_dir)/hold"
+	tell "starting the new version"
+}
+
+finish_update() {
+	local from to copy
+	trap '' INT TERM
+	comes_up || go_back
+	from=$(short "$(step_get from)")
+	to=$(short "$(step_get to)")
+	copy=$(step_get copy)
+	rm -rf -- "$(update_dir)"
+	tell "the server runs the new version ($to, before $from). The database from before it: $copy"
+}
+
+cmd_update() {
+	local check=0 minutes=5 up new from branch changes ahead old built f out
+	while (($#)); do
+		case $1 in
+		--check) check=1 ;;
+		--now) minutes=0 ;;
+		--in)
+			(($# >= 2)) || die "update: --in needs minutes"
+			minutes=$2
+			shift
+			;;
+		--in=*) minutes=${1#*=} ;;
+		--data) set_data "${2-}" && shift ;;
+		--data=*) set_data "${1#*=}" ;;
+		-h | --help)
+			usage
+			return 0
+			;;
+		*) die "update: unknown argument $1 (./libretrv update --help)" ;;
+		esac
+		shift
+	done
+	[[ $minutes =~ ^[0-9]{1,4}$ ]] && ((10#$minutes <= 1440)) || die "update: --in takes 0 to 1440 minutes"
+	minutes=$((10#$minutes))
+	set_config_paths
+	up=$(update_dir)
+	command -v git >/dev/null && in_repo rev-parse --git-dir >/dev/null 2>&1 ||
+		die "$REPO is no git checkout, so there is nothing to fetch: clone the repository (deploy/INSTALL.md)"
+	if ((!check)); then
+		command -v systemctl >/dev/null && grep -qxF -- "$(unit_start)" "$(unit_dir)/$UNIT" 2>/dev/null ||
+			die "update is for the service that $(self_cmd) service makes, and there is none for this folder. Without it: stop the server, git pull, $(self_cmd) run"
+		[[ -f $CONFIG ]] || die "run $(self_cmd) run once first: it writes the configuration and the kit"
+		command -v cargo >/dev/null || die "cargo, Rust's build tool, is not installed: https://rustup.rs"
+		exec 9>"$DATA/.update.lock"
+		if command -v flock >/dev/null; then flock -n 9 || die "another update is under way"; fi
+		UPDATE_LOG=$DATA/update.log
+		# A closed terminal ends nothing.
+		trap '' HUP
+	fi
+	case $(step_get stage) in
+	start | back)
+		((!check)) || die "an update was cut short at the restart: $(self_cmd) update goes on"
+		tell "the last update was cut short at the restart; going on with it"
+		[[ $(step_get stage) != back ]] || go_back
+		rm -f -- "$up/hold"
+		finish_update
+		return
+		;;
+	esac
+
+	branch=$(in_repo symbolic-ref --quiet --short HEAD) ||
+		die "the checkout is on no branch (a detached head), so it has no newest version: git checkout main"
+	in_repo rev-parse --quiet --verify '@{upstream}' >/dev/null ||
+		die "the branch $branch follows none to fetch from: git branch --set-upstream-to=origin/$branch"
+	changes=$(in_repo status --porcelain --untracked-files=no)
+	[[ -z $changes ]] || die "the checkout has changes of its own, which an update would meet (git stash puts them by):
+$changes"
+	GIT_TERMINAL_PROMPT=0 in_repo fetch --quiet || die "the newest version could not be fetched (above)"
+	ahead=$(in_repo rev-list --count '@{upstream}..HEAD')
+	((ahead == 0)) || die "the branch $branch has $ahead commits of its own, so it cannot just go forward: git rebase, or reset it"
+	from=$(step_get from)
+	if [[ -z $from ]]; then
+		from=$(in_repo rev-parse HEAD)
+		# After a git pull by hand, what runs is older than the checkout.
+		built=$(cat -- "$BUILT" 2>/dev/null) || built=''
+		if [[ -n $built ]] && in_repo merge-base --is-ancestor "$built" HEAD 2>/dev/null; then
+			from=$(in_repo rev-parse "$built^{commit}")
+		fi
+	fi
+	new=$(in_repo rev-list --count "$from..@{upstream}")
+	if ((new == 0)); then
+		[[ ! -d $up ]] || ((check)) || rm -rf -- "$up"
+		tell "nothing new: $(in_repo log -1 --format='%h of %cs' "$from") is the newest version"
+		[[ -f $BUILT ]] || tell "if it was not built since the last git pull: $(self_cmd) build, then systemctl --user restart libretrv"
+		return 0
+	fi
+	say_changes "$new" "$from"
+	((!check)) || exit "$COMES"
+
+	old=$up/old
+	if [[ $(step_get stage) != build ]]; then
+		[[ -x $TRVD && -x $TRVCTL ]] || die "trvd and trvctl are not built: $(self_cmd) build"
+		rm -rf -- "$up"
+		mkdir -p -- "$old"
+		cp -p -- "$TRVD" "$TRVCTL" "$CONFIG" "$old/"
+		for f in "$GEN" "$(state_file)" "$BUILT"; do [[ ! -f $f ]] || cp -p -- "$f" "$old/"; done
+		step_set from "$from"
+		: >"$up/hold"
+		step_set stage build
+	fi
+	trap interrupted INT TERM
+	out=$(in_repo merge --quiet --ff-only '@{upstream}' 2>&1) || call_off "the checkout could not go forward: $out"
+	step_set to "$(in_repo rev-parse HEAD)"
+	tell "building $(short HEAD) while the server goes on"
+	# The new version knows best how it is built.
+	LIBRETRV_UPDATING=1 "$REPO/libretrv" --data "$DATA" build 2>&1 9>&- | tee -a -- "$UPDATE_LOG" ||
+		call_off "the new version does not build (above); the server goes on as it was"
+	out=$("$TRVD" --config "$CONFIG" check-config 2>&1) ||
+		call_off "$out
+the new version refuses the configuration (above): $(show "$CONFIG"). The server goes on as it was"
+	if [[ $(unit_is ActiveState) != active ]]; then
+		tell "the server does not run, so there is nobody to warn"
+	elif ((minutes)); then
+		count_down "$minutes"
+	fi
+	switch_over
+	finish_update
 }
 
 # client: the newest release of the client that players start, from the private repository that
@@ -1317,9 +1674,11 @@ main() {
 	proxy) cmd_proxy "$@" ;;
 	client) cmd_client "$@" ;;
 	reset-players) cmd_reset_players "$@" ;;
+	update) cmd_update "$@" ;;
 	build)
 		(($# == 0)) || die "build takes no arguments"
 		build
+		forget_update
 		;;
 	'')
 		usage >&2

@@ -36,10 +36,8 @@ pub fn reset_players(config: &Config, yes: bool, out: &mut impl Write) -> Result
         return Err(ResetError::NoDatabase(db.clone()));
     }
     if yes {
-        let beside = || db.with_file_name("backups");
-        let dir = config.store.backup_dir.clone().unwrap_or_else(beside);
-        let now = OffsetDateTime::now_utc();
-        let backup = backup::write(db, &dir.join(KEPT_IN), usize::MAX, now)?;
+        let dir = config.store.backups().join(KEPT_IN);
+        let backup = backup::write(db, &dir, usize::MAX, OffsetDateTime::now_utc())?;
         writeln!(out, "the database as it was: {}", backup.path.display())?;
     }
     let mut store = Store::open(db)?;

@@ -849,6 +849,13 @@ impl Default for StoreConfig {
 }
 
 impl StoreConfig {
+    /// The backups' folder: `backup_dir`, else `backups` beside the database.
+    #[must_use]
+    pub fn backups(&self) -> PathBuf {
+        let beside = || self.db_path.with_file_name("backups");
+        self.backup_dir.clone().unwrap_or_else(beside)
+    }
+
     /// The backups' plan (`crate::moderation`).
     #[must_use]
     pub fn backup_plan(&self) -> crate::moderation::BackupPlan {

@@ -40,6 +40,21 @@ fn main() -> ExitCode {
             }
             done.is_ok()
         }
+        Some(Command::Backup { into, keep }) => {
+            let config = match load(&cli.config) {
+                Ok(config) => config,
+                Err(code) => return code,
+            };
+            let db = &config.store.db_path;
+            let dir = config.store.backups().join(into);
+            let now = time::OffsetDateTime::now_utc();
+            let copy = libretrv_store::backup::write(db, &dir, usize::from(*keep), now);
+            match &copy {
+                Ok(copy) => println!("{}\n{}", db.display(), copy.path.display()),
+                Err(error) => eprintln!("trvd: {error}"),
+            }
+            copy.is_ok()
+        }
         Some(Command::Auth(command)) => {
             let config = match load(&cli.config) {
                 Ok(config) => config,

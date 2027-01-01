@@ -16,6 +16,9 @@ owned by you, so leave out `sudo` and `-o trvd -g trvd`; trvctl is `./libretrv c
   `server.backup` row.
 - `store.backup_every_h: N` in trvd.yaml writes one every N hours (0, the default, writes none).
   A failure is logged and audited; trvd goes on.
+- `./libretrv update` copies the database to `before-update` in the same folder before it starts a
+  new version, and keeps the last three there. The command behind it, `trvd backup --into NAME
+  --keep N`, works whether trvd runs or not and leaves the other copies alone.
 - A copy holds the accounts, profiles, worlds, clubs, market, sanctions and the audit log. It
   does not hold the files beside the database: `traffic.json`, the telemetry folder and
   `auth.secrets_dir` (the login keys). Copy those separately if you need them; a lost key folder means

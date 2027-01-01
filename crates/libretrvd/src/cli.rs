@@ -47,6 +47,16 @@ pub enum Command {
         #[arg(long)]
         yes: bool,
     },
+    /// Write a checked copy of the database, whether trvd runs or not, into a folder of its own
+    /// beside the other backups; print the database's path and the copy's (`./libretrv update`).
+    Backup {
+        /// The folder's name.
+        #[arg(long, value_name = "NAME")]
+        into: PathBuf,
+        /// How many copies stay there, the newest.
+        #[arg(long, value_name = "N", default_value_t = 3)]
+        keep: u16,
+    },
     /// The releases of the client that players start (launcher.client; `./libretrv client`).
     #[command(subcommand)]
     Client(ClientCommand),

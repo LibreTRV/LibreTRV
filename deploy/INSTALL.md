@@ -44,7 +44,31 @@ Then send each friend `server/libretrv-kit.zip` and an invite of their own. Play
 
 `server/trvd.yaml` is yours to edit, and [trvd.example.yaml](trvd.example.yaml) explains every key. Once you edit it, `run` leaves it alone. When an import or an option would change it, the new version goes to `trvd.yaml.new` and `run` prints the lines to carry over.
 
-`./libretrv ctl` runs trvctl on this server's admin socket. After a first `run`, `./libretrv service` runs the server as a systemd user unit instead (logs: `journalctl --user -u libretrv -f`). After a `git pull`, run `./libretrv build` and `systemctl --user restart libretrv`.
+`./libretrv ctl` runs trvctl on this server's admin socket. After a first `run`, `./libretrv service` runs the server as a systemd user unit instead (logs: `journalctl --user -u libretrv -f`). `./libretrv update` brings it to the newest version ([below](#updating)).
+
+## Updating
+
+```sh
+./libretrv update
+```
+
+fetches the newest version of the branch you are on, says what comes, and builds it while people play. Then it warns them for five minutes (`--in 10` for ten, `--now` for none), stops the server, copies the database to `backups/before-update` beside it, and starts the new version. The last three of these copies are kept. This is for the service that `./libretrv service` makes. Without it, stop the server, `git pull` and `./libretrv run`.
+
+If the new version isn't ready within two minutes, the old one comes back by itself, with its checkout and the database copied before the restart. What was played since the restart is lost then. The newer database is kept beside the old one, in a folder `database-of-failed-update-<time>`, and the message names the log to look at.
+
+The first time, when a `git pull` brought you this command, build and restart once by hand: `./libretrv build`, then `systemctl --user restart libretrv`.
+
+Nothing is changed when the checkout has changes or commits of its own, when the new version doesn't build, or when it refuses your `trvd.yaml`. It asks nothing, so a timer can run it. An update that was cut short goes on when you run it again; until the restart, the server keeps starting the old version. `server/update.log` has what it said.
+
+`./libretrv update --check` only says what would come. The exit status tells how it went:
+
+| Status | Meaning |
+|---|---|
+| 0 | the newest version runs, or nothing was new |
+| 1 | nothing was changed; the message says why |
+| 3 | the new version did not come up, and the old one runs again |
+| 4 | the server is down; the message says where the database is |
+| 10 | `--check` only: there is something new |
 
 ## The launcher and the client
 

@@ -850,6 +850,258 @@ assert w["map_stream"] is True and w["tutorial"] is True
 	rm -f -- "$T/lbin/ip"
 }
 
+# Stand-ins for ./libretrv update, in the folder $1: a cargo that builds what the checkout's files
+# `version` and `flaw` say, and a systemctl that runs the unit's command. A trvd it builds writes
+# its version over the database's when it serves, and serves no database of a newer one. The flaws:
+# `build` (trvd alone is built), `config` (check-config refuses), `dead` (serves, then ends),
+# `cut` and `cut-start` (the updater is killed in the build, or as the service starts), `term` (it is
+# asked to end in the build).
+write_update_fakes() {
+	local fb=${1:?}/bin
+	mkdir -p "$fb"
+	printf '#!/bin/sh\necho "rustc 1.99.0"\n' >"$fb/rustc"
+	printf '#!/bin/sh\nexit 0\n' >"$fb/sleep"
+	cat >"$fb/cargo" <<'EOF'
+#!/bin/bash
+# The server crashes while the new version is built, and systemd starts it again.
+"$FAKE/bin/systemctl" --user crash
+version=$(cat version) flaw=$(cat flaw 2>/dev/null)
+mkdir -p target/release
+for bin in trvd trvctl; do
+	rm -f "target/release/$bin"
+	{
+		printf '#!/bin/bash\nversion=%s flaw=%s\n' "$version" "$flaw"
+		cat "$FAKE/$bin"
+	} >"target/release/$bin"
+	chmod 0755 "target/release/$bin"
+	[[ $flaw != build ]] || { echo 'error: it does not build' >&2; exit 101; }
+done
+[[ $flaw != term ]] || kill -TERM "$(cat "$FAKE/pid")"
+if [[ $flaw == cut && ! -e $FAKE/was-cut ]]; then : >"$FAKE/was-cut"; kill -KILL "$(cat "$FAKE/pid")"; fi
+EOF
+	cat >"$1/trvd" <<'EOF'
+cfg=$2 db=${2%/*}/trvd.db
+shift 2
+case ${1-} in
+check-config) [[ $flaw != config ]] || { echo 'error: a key it does not know'; exit 1; } ;;
+auth)
+	case $2 in
+	init) mkdir -p "${cfg%/*}/auth" && : >"${cfg%/*}/auth/ticket.key" ;;
+	kit) mkdir -p "$4" && : >"$4/libre-server.cfg" ;;
+	esac
+	;;
+backup)
+	echo "trvd $version $*" >>"$FAKE/log"
+	mkdir -p "${cfg%/*}/backups/$3"
+	copy=${cfg%/*}/backups/$3/trvd-$version.db
+	cp "$db" "$copy" && printf '%s\n%s\n' "$db" "$copy"
+	;;
+'')
+	had=$(cat "$db" 2>/dev/null || echo none)
+	echo "serves $version on $had" >>"$FAKE/log"
+	[[ $had == none ]] || ((had <= version)) || exit 1
+	echo "$version" >"$db"
+	[[ $flaw != dead ]] || exit 1
+	;;
+esac
+EOF
+	cat >"$1/trvctl" <<'EOF'
+shift 2
+echo "trvctl $version $*" >>"$FAKE/log"
+[[ $* != *--restart* ]] || : >"$FAKE/countdown"
+EOF
+	cat >"$fb/systemctl" <<'EOF'
+#!/bin/bash
+[[ $1 == --user ]] || { echo "the machine's own systemd: $*" >>"$FAKE/log"; exit 1; }
+shift
+read -r state pid 2>/dev/null <"$FAKE/unit" || { state=inactive pid=0; }
+set_to() { echo "$1 $2" >"$FAKE/unit"; }
+start() {
+	local run
+	run=$(sed -n 's/^ExecStart=//p' "$XDG_CONFIG_HOME/systemd/user/libretrv.service")
+	if eval "$run" >>"$FAKE/journal" 2>&1; then set_to active $((pid + 1)); else set_to activating 0; fi
+}
+case $1 in
+show)
+	# The countdown ends, and systemd would start trvd again soon.
+	if [[ $3 == ActiveState && -e $FAKE/countdown ]]; then
+		rm "$FAKE/countdown"
+		state=activating
+		set_to "$state" 0
+	fi
+	case $3 in
+	ActiveState) echo "$state" ;;
+	SubState) [[ $state != activating ]] && echo running || echo auto-restart ;;
+	MainPID) echo "$pid" ;;
+	esac
+	;;
+start)
+	[[ $state == active ]] || start
+	if [[ $(cat "$FAKE/host/flaw" 2>/dev/null) == cut-start && ! -e $FAKE/was-cut ]]; then
+		: >"$FAKE/was-cut"
+		kill -KILL "$(cat "$FAKE/pid")"
+	fi
+	;;
+stop) echo stop >>"$FAKE/log"; set_to inactive 0 ;;
+crash) [[ $state != active ]] || start ;;
+esac
+EOF
+	chmod 0755 "$fb/cargo" "$fb/rustc" "$fb/sleep" "$fb/systemctl"
+}
+
+# ./libretrv update on a throwaway repository and its clone, the host's checkout, whose service runs
+# version 1. Each scenario publishes a version and updates to it. The server crashes in every build
+# and has to come back with the version it ran.
+test_libretrv_update() {
+	local u=$T/update up=$T/update/upstream host=$T/update/host srv=$T/update/host/server
+	local lines kept
+	printf '\n## libretrv update\n'
+	if ! have git; then
+		skip "libretrv update (no git)"
+		return
+	fi
+	write_update_fakes "$u"
+	git_() { GIT_CONFIG_NOSYSTEM=1 HOME=$u git -c user.name=test -c user.email=test@example.invalid "$@"; }
+	# publish VERSION [FLAW]
+	publish() {
+		echo "$1" >"$up/version"
+		echo "${2-}" >"$up/flaw"
+		git_ -C "$up" add -A
+		git_ -C "$up" commit -q -m "Version $1"
+		: >"$u/log"
+		rm -f "$u/was-cut"
+	}
+	with_fakes() { env PATH="$u/bin:$PATH" FAKE="$u" XDG_CONFIG_HOME="$u/config" HOME="$u" GIT_CONFIG_NOSYSTEM=1 "$@"; }
+	# In the host's checkout, its pid known to the stand-ins that cut it short.
+	update() { run with_fakes sh -c 'echo $$ >"$FAKE/pid"; cd "$FAKE/host" && exec ./libretrv update "$@"' sh "$@"; }
+	log_is() { test "$(cat "$u/log")" == "$1"; }
+	built() { sed -n 's/^version=\([0-9]*\) .*/\1/p' "$host/target/release/$1"; }
+	# The binaries, the checkout and the database are of version $1, which runs, and no update is open.
+	all_of() {
+		[[ $(built trvd):$(built trvctl):$(cat "$host/version"):$(cat "$srv/trvd.db") == "$1:$1:$1:$1" ]] &&
+			[[ $(cat "$u/unit") == active* && ! -e $srv/.update ]]
+	}
+
+	mkdir -p "$up" "$u/config/systemd/user"
+	git_ -C "$up" init -q -b main
+	cp "$REPO/libretrv" "$up/libretrv"
+	printf '/server\n/target\n' >"$up/.gitignore"
+	publish 1
+	git_ clone -q "$up" "$host"
+	mkdir -p "$srv"
+	printf 'install=%s\nentry=%s\n' "$u" "$u" >"$srv/libretrv.state"
+	# As edited by its owner, so that no run writes it anew.
+	printf 'store:\n  db_path: "%s"\nadmin:\n  socket: "%s"\n' "$srv/trvd.db" "$srv/admin.sock" >"$srv/trvd.yaml"
+	(cd "$host" && with_fakes cargo build) >/dev/null 2>&1
+
+	update
+	check "update without the service changes nothing (exit $RC)" test "$RC" -eq 1
+	expect_out "the service that ./libretrv service makes.*git pull" "and says what to do instead"
+	printf 'ExecStart="%s" --data "%s" run --no-build\n' "$host/libretrv" "$srv" >"$u/config/systemd/user/libretrv.service"
+	with_fakes systemctl --user start
+	check "the service runs version 1" all_of 1
+
+	: >"$u/log"
+	update
+	check "nothing new (exit $RC)" test "$RC:$(cat "$u/log")" == 0:
+	expect_out '^nothing new: ' "and says so"
+
+	publish 2
+	update --check
+	check "--check has a status of its own (exit $RC)" test "$RC" -eq 10
+	expect_out '^  Version 2$' "and says what would come"
+	check "and changes nothing" all_of 1
+	echo mine >>"$host/version"
+	update
+	check "a checkout with changes of its own is left alone (exit $RC)" test "$RC:$(cat "$u/log")" == 1:
+	expect_out '^ M version$' "and they are named"
+	git_ -C "$host" checkout -q -- version
+	git_ -C "$host" checkout -q --detach
+	update
+	check "and one on no branch (exit $RC)" test "$RC:$(cat "$u/log")" == 1:
+	expect_out 'detached head' "and says why"
+	git_ -C "$host" checkout -q main
+
+	update
+	check "an update runs the new version (exit $RC)" test "$RC" -eq 0
+	check "and leaves nothing open" all_of 2
+	check "a crash in the build brings version 1 back, its trvctl counts down, then the copy, then version 2" log_is \
+		"serves 1 on 1
+trvctl 1 server shutdown --in 300 --restart --yes
+stop
+trvd 2 backup --into before-update --keep 3
+serves 2 on 1"
+	check "the copy is the database from before" grep -qx 1 "$srv/backups/before-update/trvd-2.db"
+
+	publish 3 build
+	update
+	check "a build that fails changes nothing (exit $RC)" test "$RC" -eq 1
+	expect_out "does not build" "and says so"
+	check "both binaries of version 2 are back" all_of 2
+	check "and the server was not stopped" log_is "serves 2 on 2"
+
+	publish 4 config
+	update
+	check "a configuration the new version refuses changes nothing (exit $RC)" test "$RC" -eq 1
+	expect_out 'a key it does not know' "and says why"
+	check "the binaries of version 2 are back" all_of 2
+	check "and the server was not stopped" log_is "serves 2 on 2"
+
+	publish 5 term
+	update
+	check "one that is stopped in the build changes nothing (exit $RC)" test "$RC" -eq 1
+	check "and puts the binaries of version 2 back" all_of 2
+	if have flock; then
+		exec 8>"$srv/.update.lock"
+		flock 8
+		update
+		check "a second update beside one waits for nothing (exit $RC)" test "$RC" -eq 1
+		expect_out "another update is under way" "and says why"
+		exec 8>&-
+	fi
+
+	publish 5 dead
+	update --in 1
+	check "a version that does not come up goes back (exit $RC)" test "$RC" -eq 3
+	check "version 2 runs on the copy" all_of 2
+	check "the players were warned for the minutes asked" grep -qxF 'trvctl 2 server shutdown --in 60 --restart --yes' "$u/log"
+	kept=$(find "$srv" -path '*/database-of-failed-update-*/trvd.db')
+	check "the newer database is kept aside" grep -qx 5 "$kept"
+	expect_out "what was played since the restart is lost" "the loss is told"
+	expect_out "journalctl --user -u libretrv --since" "and where the log is"
+
+	publish 6 cut
+	update
+	check "an updater killed in the build leaves version 6 built (exit $RC)" test "$RC:$(built trvd)" == 137:6
+	with_fakes systemctl --user crash
+	check "and a server that comes back with version 2" log_is "serves 2 on 2
+serves 2 on 2"
+	update --now
+	check "run again, it goes on (exit $RC)" test "$RC" -eq 0
+	check "to version 6" all_of 6
+	check "without a countdown when told so" bash -c "! grep -q '^trvctl' '$u/log'"
+
+	publish 7 cut-start
+	update
+	check "an updater killed at the restart (exit $RC)" test "$RC" -eq 137
+	lines=$(wc -l <"$u/log")
+	update
+	check "run again, it finds the new version running (exit $RC)" test "$RC:$(wc -l <"$u/log")" == "0:$lines"
+	check "and ends the update" all_of 7
+
+	publish 8
+	git_ -C "$host" pull -q --ff-only
+	update
+	check "after a git pull by hand, an update still sees that version 7 runs (exit $RC)" test "$RC" -eq 0
+	check "and brings version 8" all_of 8
+
+	publish 9 cut
+	update
+	(cd "$host" && with_fakes ./libretrv build) >/dev/null 2>&1
+	with_fakes systemctl --user crash
+	check "a build by hand after an updater was killed takes the place of the old version" all_of 9
+}
+
 main() {
 	setup
 	printf 'ops-selftest: working in %s\n' "$T"
@@ -859,6 +1111,7 @@ main() {
 	test_libretrv_run
 	test_libretrv_proxy
 	test_libretrv_archive_hub
+	test_libretrv_update
 	if [[ $(sha256sum /etc/hosts) == "$HOSTS_SUM" ]]; then
 		ok "/etc/hosts unchanged"
 	else
