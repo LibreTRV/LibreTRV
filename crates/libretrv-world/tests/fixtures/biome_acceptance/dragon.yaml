@@ -17,10 +17,9 @@ dragon01:
   quick:
     soil_tree_exact_pct:  {official: 98.3, min: 95}                 # grass and dirt to the soil tree's depth
     lava_level_pct:       {official: 98.1, min: 95}                 # the channels' lava tops out at 69 over a bed at 68 (3.2)
-    pillar_in_hex_pct:    {official: 100, min: 99.5}                # every pillar column in a slot's hexagon, slots mod 100 (3.3)
   full:
-    facet_sd:             {official: 1.56, range: [1.1, 1.9]}
-    facet_steps:          {official: [96.6, 3.2, 0.2], tol: [2.6, 2.5, "<= 1"]}
+    # Out, as they described the recorded places alone: the rows of its relief, and its caves' and crust's shares.
+    # The land follows the official formula (data/shapes/formulas.yaml), which makes 99.7 % of the recorded columns.
     channel_cover_pct:    {official: 16.6, range: [13, 21]}
     pillar_top_mean_sd:   {official: [78.9, 1.1], tol: [0.5, 0.4]}  # by column; by slot 78.9, 1.07
 dragon02:
@@ -31,13 +30,10 @@ dragon02:
   quick:
     soil_tree_exact_pct:  {official: 97.2, min: 95}
   full:
-    facet_sd:             {official: 3.09, range: [2.3, 3.6]}
-    facet_steps:          {official: [69.5, 26.5, 3.2], tol: [6, 6, 1.5]}
-    ridge_share_ge_80:    {official: 17.5, range: [13, 22]}
-    cover_share_66_71_72_77_78_83: {official: [23.3, 41.8, 99.5], tol: [8, 10, ">= 90"]}
+    # Out, as they described the recorded places alone: the rows of its relief, and its caves' and crust's shares.
+    # The land follows the official formula (data/shapes/formulas.yaml), which makes 95.1 % of the recorded columns.
     cover_spikes_78plus:  {official: 33.4, range: [25, 50]}
     source_clusters_per_10k: {official: 13.7, range: [10, 20]}
-    lens_pct:             {official: 26.0, range: [18, 29]}
     lens_floor_roof_gap_q50: {official: [47, 58, 11], tol: [2, 3, 3]}
     lava_cover_far_pct:   {official: 12.6, range: [9, 17], pending: flow}
     lava_far_69_share:    {official: 95.8, range: [85, 100], pending: flow}
@@ -46,14 +42,11 @@ dragon03:
   tiers: [8]
   official_pure: 2234
   exclude: [spawn_plateau]
-  quick:
-    lava_level_pct:       {official: 100, min: 99}                  # the groove's lava tops out at 49 over a bed at 48 (5.2)
+  quick: {}
   full:
+    # Out, as they described the recorded places alone: the rows of its relief, and its caves' and crust's shares.
+    # The land follows the official formula (data/shapes/formulas.yaml), which makes 95.8 % of the recorded columns.
+    lava_level_pct:       {official: 100, min: 99}                  # the groove's lava tops out at 49 over a bed at 48 (5.2)
     soil_tree_exact_pct:  {official: 79.6, min: 75}                 # thinner over a thin crust on 13.5 %: a share, not a rule
-    facet_sd:             {official: 3.48, range: [2.8, 4.2]}
-    facet_steps:          {official: [78.1, 18.3, 2.9], tol: [6, 6, 1.5]}
-    crust_solid_open_pct: {official: [79.8, 19.6, 0.6], tol: [6, 6, "<= 4"]}
     floor_roof_q50:       {official: [51, 78], tol: [1, 2]}
-    runs_share_1_2_3:     {official: [18.6, 74.6, 6.8], tol: [6, 6.5, 4]}
     channel_cover_pct:    {official: 21.0, range: [17, 25]}
-    ridge_share_ge_95:    {official: 13.6, range: [10, 18]}

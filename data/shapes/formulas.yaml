@@ -472,3 +472,69 @@ lands:
           fill: water
           level: 51
           open: !bowl {least: 0.1, more: 0.3, under: 56, over: 3, high: 55}
+
+  # Dragon's Teeth: a plain of hexagons, ours as the Fjord's, and cells that break through it as ridges. A hard crust lies on
+  # it, slabs on that, and lava wells up where the crust is thickest.
+  dragon02:
+    shifted: !highest
+      - !sum
+        - {hexagons: 150, to: [71, 74], curve: smoothstep2x}
+        - {noise: [1, 100, 120], to: [-2.5, 2.5], curve: smoothstep}
+      - !mesa
+        pivot: 67.5
+        surface: {cell: [40, 50], to: [55.5, 77.5]}
+        push: {noise: [1, 30, 30], to: [1.1, 1.3]}
+    fixed:
+      crust:
+        layers: {thick: {cell: [2, 2], to: [1.1, 3]}, under: 80, by: 0.19, from: 71}
+        slabs: {thick: {edges: [8, 9], to: [-1.5, 15], curve: exp}, under: 81, by: 0.825}
+        vents: {over: 0.9, from: 74, slab: 3}
+        keep_out: 8
+      caves: !lens
+        open: {noise: [1, 55, 55], to: [-1, 1], curve: !mirrorcurve 8}
+        ceiling:
+          level: {knee: 70, depth: 19.5, width: 25}
+          rough: [{cell: [5, 5], to: [0, 4], curve: log}]
+        floor:
+          level: {knee: 70, depth: 25, width: 5.556}
+          rough: [{noise: [1, 155, 155], to: [3, -3]}, {noise: [1, 55, 55], to: [0.5, -0.5], curve: !mirrorcurve 4}]
+        shift: 1.75
+        lift: {noise: {cell: [135, 135], to: [0, 1]}, squared: true, ceiling: 1.6, floor: 1.5, fall: 7, curve: 1.5, over: 15}
+
+  # Volcanic Fields: the same ground 13 blocks higher under a cap of bare dirt, hollow nearly everywhere, lava in the depths.
+  dragon03:
+    shifted: !highest
+      - !sum
+        - {hexagons: 150, to: [84, 87], curve: smoothstep2x}
+        - {noise: [1, 100, 120], to: [-2.5, 2.5], curve: smoothstep}
+      - !mesa
+        pivot: 80.5
+        surface: {cell: [40, 50], to: [68.5, 90.5]}
+        push: {noise: [1, 30, 30], to: [1.1, 1.3]}
+    fixed:
+      crust:
+        layers: {thick: {cell: [2, 2], to: [0.9, 3]}, under: 95, by: 0.21, most: 2}
+        hill: true
+        keep_out: 8
+      caves: !lens
+        open: {flow: [2, 55, 55], octaves: [3.13792, 1.88], to: [-1.27083, 7.0625]}
+        ceiling:
+          level: {knee: 73.5, depth: 9.5, width: 25}
+          rough: [{cell: [5, 5], to: [0, 7], curve: log}]
+        floor:
+          level: {knee: 73.5, depth: 22, width: 0.5}
+          rough: [{noise: [1, 155, 155], to: [2, -2]}, {noise: [2, 55, 55], to: [0.5, -0.5], curve: !mirrorcurve 4}]
+        shift: 5.25
+        lift: {noise: {noise: [1, 335, 335], to: [-1, 1]}, ceiling: -0.45, floor: -0.25, fall: 1.75, curve: 1.25, over: 4}
+      flooded: true
+      hall: true
+      hollows:
+        - line:
+            noise: {noise: [2, 50, 50], octaves: [0.13792, 1.88], to: [-1, 1]}
+            at: 0.3
+            width: 0.16
+            rough: {noise: [1, 10, 10], to: [-0.1, 0.1]}
+          beds: [[1, 48]]
+          fill: lava
+          level: 49
+          open: !steps [[1, 51], [0.75, 52]]

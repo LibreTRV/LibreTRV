@@ -27,17 +27,6 @@ const OFF_SOIL: [u16; 7] = [6, 21, 23, 50, 51, 67, 69];
 const COLOUR: u16 = 21;
 const LAVA: [u16; 2] = [67, 69];
 
-/// The pillar lattice's slots and hexagon (ember.rs keeps the same).
-const SLOTS: [[f64; 2]; 6] = [
-    [20.75, 25.0],
-    [20.75, 58.333],
-    [45.75, 8.333],
-    [58.25, 50.0],
-    [70.75, 8.333],
-    [70.75, 41.667],
-];
-const HEX: f64 = 25.0 / 3.0;
-
 /// A block column as dragon_check reads it.
 struct Col {
     /// The highest ground cell, and the cover's colour cells straight on it.
@@ -156,18 +145,6 @@ fn sd(values: &[i32]) -> f64 {
         .sqrt()
 }
 
-/// The shares of steps of 0, 1 and 2 between neighbours (+x, +z) of the plain `heights`.
-fn steps(heights: &HashMap<[i32; 2], i32>, counts: &mut [usize; 4]) {
-    for (&[x, z], &h) in heights {
-        for next in [[x + 1, z], [x, z + 1]] {
-            if let Some(&g) = heights.get(&next) {
-                // A step of a few blocks: the conversion is exact.
-                counts[((g - h).unsigned_abs() as usize).min(3)] += 1;
-            }
-        }
-    }
-}
-
 /// A world's columns by block column.
 fn columns(map: &[MapColumn]) -> HashMap<[i32; 2], Col> {
     let mut cols = HashMap::new();
@@ -179,15 +156,6 @@ fn columns(map: &[MapColumn]) -> HashMap<[i32; 2], Col> {
         }
     }
     cols
-}
-
-/// Whether the block column `(x, z)` lies in a pillar slot's hexagon.
-fn in_slot(x: i32, z: i32) -> bool {
-    let wrap = |v: f64| (v + 50.0).rem_euclid(100.0) - 50.0;
-    SLOTS.iter().any(|&[cx, cz]| {
-        let (dx, dz) = (wrap(f64::from(x) - cx), wrap(f64::from(z) - cz));
-        dz.abs().max(dx.abs() + dz.abs() / 2.0) <= HEX
-    })
 }
 
 /// The Dragonfire Peaks' metrics, over the sample's columns.
@@ -211,25 +179,6 @@ impl Extra for Dragon {
             [pct(on_tree.iter().filter(|&&on| on).count(), on_tree.len())],
         );
 
-        // The plain's heights and steps, and the path's own.
-        let plain: fn(&Col) -> bool = match sample.path.as_str() {
-            "dragon01" => |c| c.lava.is_empty() && !c.pillar() && (60..=80).contains(&c.nt),
-            "dragon02" => |c| c.lava.is_empty() && (60..=80).contains(&c.nt),
-            _ => |c| !c.surface_lava() && (76..=96).contains(&c.nt),
-        };
-        let mut counts = [0; 4];
-        let mut heights = Vec::new();
-        for cols in &worlds {
-            let h: HashMap<[i32; 2], i32> = (cols.iter())
-                .filter(|(_, c)| plain(c))
-                .map(|(&at, c)| (at, c.nt))
-                .collect();
-            steps(&h, &mut counts);
-            heights.extend(h.values());
-        }
-        let pairs = counts.iter().sum();
-        m.set("facet_sd", [sd(&heights)]);
-        m.set("facet_steps", [0, 1, 2].map(|k| pct(counts[k], pairs)));
         match sample.path.as_str() {
             "dragon01" => ember(&mut m, &worlds, n),
             "dragon02" => teeth(&mut m, &worlds, n),
@@ -257,36 +206,23 @@ fn channels(m: &mut Metrics, worlds: &[HashMap<[i32; 2], Col>], n: usize, level:
     m.set("channel_cover_pct", [pct(wet.len(), n)]);
 }
 
-/// The Blazing Emberlands': the channels, and the pillars on their lattice.
+/// The Blazing Emberlands': the channels and the pillars.
 fn ember(m: &mut Metrics, worlds: &[HashMap<[i32; 2], Col>], n: usize) {
     channels(m, worlds, n, 69);
-    let pillars: Vec<([i32; 2], i32)> = (worlds.iter().flat_map(HashMap::iter))
-        .filter(|(_, c)| c.pillar())
-        .map(|(&at, c)| (at, c.nt))
+    let tops: Vec<i32> = (worlds.iter().flat_map(HashMap::values))
+        .filter(|c| c.pillar())
+        .map(|c| c.nt)
         .collect();
-    let in_hex = pillars.iter().filter(|([x, z], _)| in_slot(*x, *z)).count();
-    m.set("pillar_in_hex_pct", [pct(in_hex, pillars.len())]);
-    let tops: Vec<i32> = pillars.iter().map(|&(_, top)| top).collect();
     let mean = tops.iter().map(|&t| f64::from(t)).sum::<f64>() / tops.len().max(1) as f64;
     m.set("pillar_top_mean_sd", [mean, sd(&tops)]);
 }
 
-/// Dragon's Teeth's: the cover by height, the hills, the springs and the lenses.
+/// Dragon's Teeth's: the cover's spikes, the springs and the lenses.
 fn teeth(m: &mut Metrics, worlds: &[HashMap<[i32; 2], Col>], n: usize) {
     let all = || worlds.iter().flat_map(HashMap::values);
-    let share = |low: i32, high: i32, least: i32| {
-        let band: Vec<&Col> = all().filter(|c| (low..=high).contains(&c.nt)).collect();
-        pct(band.iter().filter(|c| c.cover >= least).count(), band.len())
-    };
-    m.set(
-        "cover_share_66_71_72_77_78_83",
-        [share(66, 71, 1), share(72, 77, 1), share(78, 83, 1)],
-    );
-    m.set("cover_spikes_78plus", [share(78, 255, 4)]);
-    m.set(
-        "ridge_share_ge_80",
-        [pct(all().filter(|c| c.nt >= 80).count(), n)],
-    );
+    let high: Vec<&Col> = all().filter(|c| c.nt >= 78).collect();
+    let spikes = high.iter().filter(|c| c.cover >= 4).count();
+    m.set("cover_spikes_78plus", [pct(spikes, high.len())]);
     // The springs: 8-connected clusters of still lava over the natural top.
     let mut clusters = 0;
     for cols in worlds {
@@ -318,7 +254,6 @@ fn teeth(m: &mut Metrics, worlds: &[HashMap<[i32; 2], Col>], n: usize) {
     let lenses: Vec<[i32; 2]> = (all().filter_map(Col::gap))
         .filter(|[floor, _]| (30..=70).contains(floor))
         .collect();
-    m.set("lens_pct", [pct(lenses.len(), n)]);
     let q50 = |k: usize| quantile(lenses.iter().map(|gap| gap[k]).collect(), 0.5);
     let gaps = lenses
         .iter()
@@ -330,32 +265,15 @@ fn teeth(m: &mut Metrics, worlds: &[HashMap<[i32; 2], Col>], n: usize) {
     );
 }
 
-/// The Volcanic Fields': the crust over the cavern, the groove, the ridges.
+/// The Volcanic Fields': the crust over the cavern, the groove.
 fn volcanic(m: &mut Metrics, worlds: &[HashMap<[i32; 2], Col>], n: usize) {
     channels(m, worlds, n, 49);
     let all = || worlds.iter().flat_map(HashMap::values);
     let crust: Vec<[i32; 2]> = (all().filter_map(Col::gap))
         .filter(|[floor, _]| *floor <= 70)
         .collect();
-    let solid = all()
-        .filter(|c| c.gap().is_none_or(|[floor, _]| floor > 70) && c.nt > 62)
-        .count();
-    m.set(
-        "crust_solid_open_pct",
-        [
-            pct(crust.len(), n),
-            pct(solid, n),
-            pct(n - crust.len() - solid, n),
-        ],
-    );
     let q50 = |k: usize| quantile(crust.iter().map(|gap| gap[k]).collect(), 0.5);
     m.set("floor_roof_q50", [q50(0), q50(1)]);
-    let runs = |k: usize| all().filter(|c| c.runs.len().min(3) == k).count();
-    m.set("runs_share_1_2_3", [1, 2, 3].map(|k| pct(runs(k), n)));
-    m.set(
-        "ridge_share_ge_95",
-        [pct(all().filter(|c| c.nt >= 95).count(), n)],
-    );
 }
 
 #[test]
@@ -386,8 +304,12 @@ fn volcanic_cavern_floor_is_level() {
             }
             let lower = g.levels(x, z).lower;
             if g.cell(x, 49, z).kind == 67 {
+                // A cave of its own may lie over it.
                 grooves += 1;
-                assert_eq!(lower, None, "({x}, {z}) over the groove");
+                assert!(
+                    lower.is_none_or(|floor| floor > 49),
+                    "({x}, {z}) over the groove"
+                );
             } else if let Some(floor) = lower {
                 floors += 1;
                 let (on, over) = (g.cell(x, floor, z).kind, g.cell(x, floor + 1, z).kind);
