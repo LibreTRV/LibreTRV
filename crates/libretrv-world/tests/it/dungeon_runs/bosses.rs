@@ -8,6 +8,19 @@ fn large_kits_with_lesser() -> Kits {
     kits_tagged(KitKind::Dungeon, &[(3, [1, 1, 7])])
 }
 
+/// [`content_with_chest`] with no Cursed Skulls in a boss's place, which a spot may draw by its
+/// cell.
+fn content_without_skulls() -> Arc<libretrv_world::WorldContent> {
+    use libretrv_world::data::{Data, SkullShares};
+    let mut content = Arc::unwrap_or_clone(content_with_chest());
+    let none = SkullShares {
+        lair: 0.0,
+        lesser: 0.0,
+    };
+    content.data = Arc::new(Data::clone(Data::builtin()).with_skulls(none));
+    Arc::new(content)
+}
+
 /// A run's room on its pad carries its traps' records in its columns, as an adventure world's
 /// dungeon does: the client draws a trap, decoration or plant from its block entity.
 #[test]
@@ -504,7 +517,7 @@ fn lesser_boss_leaves_lair_chest() {
     use libretrv_world::kill_quests::QuestRole;
     let mut t = harness_of(
         Store::open_in_memory().unwrap(),
-        content_with_chest(),
+        content_without_skulls(),
         large_kits_with_lesser,
     );
     let adept = ZoneLevel::new(1).unwrap();
@@ -584,7 +597,7 @@ fn large_dungeon_end_rewards() {
     use libretrv_world::kill_quests::QuestRole;
     let mut t = harness_of(
         Store::open_in_memory().unwrap(),
-        content_with_chest(),
+        content_without_skulls(),
         large_kits_with_lesser,
     );
     let adept = ZoneLevel::new(1).unwrap();
