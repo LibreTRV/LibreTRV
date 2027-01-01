@@ -1207,6 +1207,7 @@ fn restatted_piece(
             let officer = if officer { ":officer" } else { "" };
             (format!("club:{club}{officer}"), None)
         }
+        ItemHolder::Commons => ("commons".to_owned(), None),
     };
     let stats = (piece.stats.into_iter())
         .map(

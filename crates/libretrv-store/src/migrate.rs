@@ -77,6 +77,7 @@ const MIGRATIONS: &[Migration] = &[
     migration!(53, "0053_kept_sign_ins.sql"),
     migration!(54, "0054_public_profiles.sql"),
     migration!(55, "0055_one_of_each_box.sql"),
+    migration!(56, "0056_commons.sql"),
 ];
 
 /// Schema version produced by the newest embedded migration.
@@ -198,6 +199,8 @@ mod tests {
                 "club_zone_builders",
                 "club_zones",
                 "clubs",
+                "commons_items",
+                "commons_takes",
                 "code_redemptions",
                 "collections",
                 "contest_standings",
