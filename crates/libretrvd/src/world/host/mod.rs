@@ -129,6 +129,7 @@ mod merchants;
 mod minigame;
 mod motion;
 mod new_player;
+mod newcomer;
 mod outbox;
 mod paragon;
 mod plots;
@@ -1213,6 +1214,8 @@ struct Member {
     /// The community chest whose window the player opened last ([`WorldHost::world_interaction`]).
     /// Moves on the world's `gmworldinventory` service go to this chest.
     open_chest: Option<EntityId>,
+    /// Whether its client was asked if it has played before (`newcomer`).
+    played_asked: bool,
     /// What the account earned of the collectables, and its all-collections switch
     /// ([`WorldHost::stored_collected`]).
     collected: crate::world::content::Collected,
@@ -2595,6 +2598,7 @@ impl WorldHost {
                 weapon_hidden: 0,
                 delve_rides,
                 asking: None,
+                played_asked: false,
                 riding: None,
                 mount: protocol::MountState::ON_FOOT,
                 ride_pin: Vec::new(),
@@ -4644,6 +4648,7 @@ impl WorldHost {
             Ok(false) => {}
             Err(error) => trace!(session = %session, %error, "loaded, but in no world"),
         }
+        self.newcomer_loaded(store, session);
         self.world_entered(session);
         self.tell_stores(session);
         self.tell_givers(session);
