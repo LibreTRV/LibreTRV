@@ -44,6 +44,8 @@ pub(super) struct MoveCheck {
     snapped: bool,
     /// When the admins were last told of it.
     told: Option<Instant>,
+    /// Until when its moves are excused, as the ground it stands on is made anew.
+    excused_until: Option<Instant>,
 }
 
 /// What a move is found to be.
@@ -58,6 +60,12 @@ pub(super) enum Verdict {
 }
 
 impl MoveCheck {
+    /// Excuses its moves from `now` for [`EXCUSE_TELEPORT`]: new ground goes to its client, which
+    /// comes out of it on top.
+    pub(super) fn excuse(&mut self, now: Instant) {
+        self.excused_until = Some(now + EXCUSE_TELEPORT);
+    }
+
     /// The verdict on a move to `to`, arriving `at`, by a player of `speed` blocks a second,
     /// `excused` or not, with `snap` on or off. The move is the last one kept unless it is
     /// [`Verdict::Snap`].
@@ -77,6 +85,7 @@ impl MoveCheck {
         let moved = dx.hypot(dz).hypot(dy.max(0.0));
         let budget = speed.max(MIN_SPEED) * SLACK * span.as_secs_f32() + ALLOWANCE;
         let past = moved - budget;
+        let excused = excused || self.excused_until.is_some_and(|until| at <= until);
         if excused || !moved.is_finite() || past <= 0.0 {
             self.snapped = false;
             return Verdict::Fine;
@@ -214,6 +223,12 @@ mod tests {
         );
         let off = check.check([900.0, -50.0, 0.0], at(1200), 4.0, false, false);
         assert!(matches!(off, Verdict::Strike { .. }));
+        // Ground made anew lifts who stands there; a while later a strike is one again.
+        check.excuse(at(1400));
+        let lifted = check.check([900.0, 90.0, 0.0], at(1600), 4.0, false, true);
+        assert_eq!(lifted, Verdict::Fine);
+        let later = check.check([0.0, 90.0, 0.0], at(6000), 4.0, false, true);
+        assert!(matches!(later, Verdict::Snap { .. }));
     }
 
     /// A sailed boat's moves pass the check. The boat rests at y 100.4, cruises at 11.5 blocks a
