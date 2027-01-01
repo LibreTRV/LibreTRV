@@ -389,3 +389,86 @@ lands:
           fill: chocolate
           level: 100
           open: !bowl {least: 0.25, more: 0.25021, under: 127, over: 19, high: 126}
+
+  # Bewitching Wood: terraced land, small ridges that wind round their centres on it, and rare large spiral hills.
+  faewilds01:
+    shifted: !highest
+      - !sum
+        - {noise: [2, 605, 605], to: [76.5, 115.6], curve: smoothtwostep2x}
+        - {pinwheels: {size: 105, arms: 5, twist: 16, power: 1.5, style: both}, to: [0, 1.5]}
+      - !mesa
+        pivot: 75.5
+        surface: {pinwheels: {size: 220, arms: 6, twist: 60, power: 0.015, from: 0.586, style: saw}, to: [-124.5, 85.5], curve: smoothstep}
+        push: {noise: [1, 200, 200], to: [1, 1.1]}
+    fixed:
+      caves: !lens
+        open: {noise: [1, 55, 55], to: [-1, 1], curve: !mirrorcurve 8}
+        ceiling: *high_ceiling
+        floor: *high_floor
+        shift: 1.75
+        lift: {noise: {cell: [35, 35], to: [0, 1]}, squared: true, ceiling: 1.25, floor: 1.15, fall: 6.3, curve: 1.5, over: 5}
+
+  # Spellbound Thicket: the same land over a maze of passages, and lakes along the arms of spirals. The maze is ours, of as
+  # many rooms, as wide and with as many links open as the official one, which is a picture.
+  faewilds02:
+    shifted: !highest
+      - !sum
+        - {noise: [2, 505, 505], to: [76.5, 115.6], curve: smoothtwostep2x}
+        - {pinwheels: &ridges {size: 105, arms: 2, twist: 16, power: 0.5}, to: [0, 2]}
+      - !mesa
+        pivot: 75.5
+        surface: {pinwheels: &spires {size: 220, arms: 3, twist: 30, power: 0.015, from: 0.586, style: saw}, to: [-164.5, 84.5], curve: smoothstep2x}
+        push: {noise: [1, 200, 200], to: [1, 1.25]}
+    fixed:
+      caves: !lens
+        open: {passages: 505, to: [-0.75, 1.75]}
+        region: {noise: [1, 255, 255], to: [-3, 3], curve: !mirrorcurve 10}
+        ceiling:
+          level: {knee: 90, depth: 9.5, width: 1.351}
+          rough: [{cell: [5, 5], to: [0, 7], curve: log}]
+        floor:
+          level: {knee: 90, depth: 15, width: 0.505}
+          rough: [{noise: [1, 155, 155], to: [3, -3]}, {noise: [1, 55, 55], to: [0.5, -0.5], curve: !mirrorcurve 4}]
+        shift: 1.75
+      hollows:
+        - line:
+            noise: {pinwheels: {size: 105, reach: 0.5, arms: 2, twist: 16, power: 0.5}, to: [0, 1]}
+            at: 0.5
+            width: 1
+            rough: {noise: [1, 50, 50], to: [-0.4, 0.4]}
+          beds: [[0.125, 73], [0.2165, 75], [0.25, 76]]
+          mud: [1, 1]
+          fill: water
+          level: 76
+          open: !bowl {least: 0.125, more: 0.375, under: 98, over: 19, high: 97}
+
+  # Uncanny Valley: the same land over spiral tunnels at one height, a film of water on their floor.
+  faewilds03:
+    shifted: !highest
+      - !sum
+        - {noise: [2, 505, 505], to: [76.5, 115.6], curve: smoothtwostep2x}
+        - {pinwheels: *ridges, to: [0, 2]}
+      - !mesa
+        pivot: 75.5
+        surface: {pinwheels: *spires, to: [-164.5, 85.5], curve: smoothstep2x}
+        push: {noise: [1, 200, 200], to: [1, 1.3]}
+    fixed:
+      hollows:
+        - line:
+            noise: {pinwheels: {size: 105, reach: 0.5, arms: 2, twist: 16, power: 0.5}, to: [0, 1]}
+            at: 0.5
+            width: 1
+            rough: {noise: [1, 50, 50], to: [-0.5, 0.5]}
+          beds: [[0.2, 50]]
+          fill: water
+          level: 51
+          open: !bowl {least: 0.1, more: 0.3, under: 73, over: 20, high: 72}
+        - line:
+            noise: {pinwheels: {size: 135, reach: 0.5, arms: 2, twist: 16, power: 0.5}, to: [0, 1]}
+            at: 0.5
+            width: 1
+            rough: {noise: [1, 60, 60], to: [-0.5, 0.5]}
+          beds: [[0.2, 50]]
+          fill: water
+          level: 51
+          open: !bowl {least: 0.1, more: 0.3, under: 56, over: 3, high: 55}

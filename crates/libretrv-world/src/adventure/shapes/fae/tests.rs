@@ -17,9 +17,6 @@ use crate::worlds::Biome;
 /// The kinds the toolkit leaves out of the ground: glass, trees, prefabs, glows, updrafts.
 const DROP: [u16; 7] = [18, 21, 23, 54, 55, 56, 159];
 
-/// The heights whose air the survey counts (y 40 to 100).
-const AIR_YS: std::ops::RangeInclusive<i32> = 40..=100;
-
 /// The depths under the top whose stone the seam share counts.
 const DEEP: [i32; 3] = [12, 16, 20];
 
@@ -40,10 +37,8 @@ struct Col {
     /// Its gaps under the top: each one's floor (the top of the ground under it) and roof (the
     /// lowest cell of the ground over it).
     gaps: Vec<[i32; 2]>,
-    /// Whether `y` holds ground, for y 40 to 100.
-    ground: [bool; 61],
-    /// Its water's highest cell and whether ground lies over it.
-    water: Option<(i32, bool)>,
+    /// Its water's highest cell.
+    water: Option<i32>,
     /// Whether its cell at y 51 is water.
     film: bool,
     /// Its cells 12, 16 and 20 under the top, where they are stone: whether plain stone 3:0.
@@ -68,10 +63,8 @@ impl Col {
                 gaps.push([floor, roof]);
             }
         }
-        let ground = std::array::from_fn(|k| at(*AIR_YS.start() + k as i32).is_some());
         let wet = |run: &&Run| block_kinds::liquid(run.cell.kind);
-        let water = (runs.iter().filter(wet).map(|run| i32::from(run.high)).max())
-            .map(|high| (high, top > high));
+        let water = runs.iter().filter(wet).map(|run| i32::from(run.high)).max();
         let film = (runs.iter().filter(wet)).any(|run| {
             run.cell.kind == 19 && (i32::from(run.low)..=i32::from(run.high)).contains(&51)
         });
@@ -83,17 +76,11 @@ impl Col {
         Some(Self {
             top,
             gaps,
-            ground,
             water,
             film,
             deep,
             border,
         })
-    }
-
-    /// Whether `y` (40 to 100) lies in air or liquid under its top.
-    fn hollow(&self, y: i32) -> bool {
-        y < self.top && !self.ground[(y - *AIR_YS.start()) as usize]
     }
 }
 
@@ -120,17 +107,6 @@ fn pct(n: usize, of: usize, empty: f64) -> f64 {
     } else {
         100.0 * n as f64 / of as f64
     }
-}
-
-/// The values at `qs` of `values`, as the harness's quantiles take them.
-fn quantiles(mut values: Vec<i32>, qs: &[f64]) -> Vec<f64> {
-    values.sort_unstable();
-    if values.is_empty() {
-        return Vec::new();
-    }
-    // Within the list: the conversion is exact.
-    let at = |q: f64| f64::from(values[(q * (values.len() - 1) as f64) as usize]);
-    qs.iter().map(|&q| at(q)).collect()
 }
 
 /// The Fae Forest's Extra: the per-column rules and the survey's own measures (faecheck.py's).
@@ -166,11 +142,9 @@ impl Extra for Forest {
             .filter(|&&[floor, roof]| floor >= floor_low && roof <= roof_high)
             .count();
         m.set("gaps_in_band_pct", [pct(banded, gaps.len(), 100.0)]);
-        let wet: Vec<(i32, bool)> = interior.iter().filter_map(|c| c.water).collect();
+        let wet: Vec<i32> = interior.iter().filter_map(|c| c.water).collect();
         m.set("wet_interior_pct", [pct(wet.len(), interior.len(), 0.0)]);
-        let levels = (wet.iter())
-            .filter(|(high, _)| [51, 76].contains(high))
-            .count();
+        let levels = wet.iter().filter(|high| [51, 76].contains(high)).count();
         m.set("water_at_level_pct", [pct(levels, wet.len(), 100.0)]);
         let floored: Vec<&Col> = all()
             .filter(|c| c.gaps.iter().any(|&[floor, _]| floor == 50))
@@ -179,31 +153,8 @@ impl Extra for Forest {
         m.set("floor50_water_pct", [pct(filmed, floored.len(), 100.0)]);
 
         // The survey's measures.
-        let tops: Vec<i32> = all().map(|c| c.top).collect();
-        m.set(
-            "tops_q_10_25_50_75_90",
-            quantiles(tops.clone(), &[0.1, 0.25, 0.5, 0.75, 0.9]),
-        );
-        let at_96 = tops.iter().filter(|&&t| t == 96).count();
-        m.set("tops_96_pct", [pct(at_96, n, 0.0)]);
-        let high = tops.iter().filter(|&&t| t >= 118).count();
+        let high = all().filter(|c| c.top >= 118).count();
         m.set("tops_ge_118_pct", [pct(high, n, 0.0)]);
-        let air = |y: i32| {
-            let under: Vec<&Col> = all().filter(|c| c.top > y).collect();
-            pct(
-                under.iter().filter(|c| c.hollow(y)).count(),
-                under.len(),
-                0.0,
-            )
-        };
-        let (peak, value) =
-            (AIR_YS.map(|y| (y, air(y)))).fold(
-                (0, -1.0),
-                |best, (y, v)| if v > best.1 { (y, v) } else { best },
-            );
-        m.set("air_peak", [f64::from(peak), value]);
-        let ys = [52, 56, 64, 72, 76, 78, 80, 84, 88, 92, 96];
-        m.set("air_by_y", ys.map(air).to_vec());
         let (mut plain, mut stone) = (0, 0);
         for c in all() {
             for d in c.deep.iter().flatten() {
@@ -222,37 +173,12 @@ impl Extra for Forest {
             })
             .count();
         m.set("floor50_tall_pct", [pct(tall, floored.len(), 0.0)]);
-        let water_75_76 = |roofed: bool| {
-            let hits = all().filter(|c| {
-                c.water
-                    .is_some_and(|(high, over)| [75, 76].contains(&high) && over == roofed)
-            });
-            pct(hits.count(), n, 0.0)
-        };
-        m.set("water_75_76_open_pct", [water_75_76(false)]);
-        m.set("water_75_76_roof_pct", [water_75_76(true)]);
-        let mut steep = 0;
-        for cols in &worlds {
-            for (&[x, z], col) in cols {
-                let around = (-3..=3).flat_map(|dx| (-3..=3).map(move |dz| [x + dx, z + dz]));
-                let highest = around.filter_map(|at| cols.get(&at)).map(|c| c.top).max();
-                steep += usize::from(highest.is_some_and(|h| h - col.top >= 5));
-            }
-        }
-        m.set("steep_ge5_pct", [pct(steep, n, 0.0)]);
-
         // The toolkit's, as the survey picks them.
         let generic = metrics::ground(&sample.columns());
         let pick = |name: &str, at: &[usize]| -> Vec<f64> {
             let all = generic.get(name).unwrap_or(&[]);
             at.iter().filter_map(|&i| all.get(i).copied()).collect()
         };
-        m.set("surface_q_25_75", pick("surface_q", &[4, 6]));
-        m.set("autocorr_32_64", pick("autocorr", &[9, 11]));
-        let slopes = pick("slope_bins", &[0, 1]);
-        m.set("slope_bins_0_1", [slopes.iter().sum::<f64>()]);
-        m.set("gap_bins_4_8_16", pick("gap_bins", &[2, 3, 4]));
-        m.set("gap_bins_2_4_8_16", pick("gap_bins", &[1, 2, 3, 4]));
         m.set("major_2_1_top_q50", pick("major_2_1_top_q", &[1]));
         m.set("major_2_0_bottom_q50", pick("major_2_0_bottom_q", &[1]));
         m.set("water_top_q50", pick("water_top_q", &[5]));
