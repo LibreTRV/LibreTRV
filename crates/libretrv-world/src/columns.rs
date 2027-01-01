@@ -4823,8 +4823,10 @@ mod tests {
             terrain.profile_id()
         );
         let block = Block::Palette(BlockId(1));
-        // The spawn's column, a biome's and the sea's past the edge.
-        for origin in [[0, 0], [400, -416], [3_008, 0]] {
+        // The spawn's column, a biome's and the sea's past the edge: none has a cave's mouth, whose
+        // light the terrain bakes.
+        let [x, z] = column_origin(x, z);
+        for origin in [[x, z], [400, -416], [3_008, 0]] {
             let plain = terrain.encode_column(origin, false, &[]).unwrap();
             let open = terrain.encode_column(origin, true, &[]).unwrap();
             assert!(Arc::ptr_eq(&plain.column, &open.column), "{origin:?}");
@@ -4918,13 +4920,16 @@ mod tests {
     fn terrain_compresses_at_its_level() {
         let (terrain, ground) = adventure_terrain();
         terrain.set_deflate_level(9);
+        // No cave's mouth lies near the spawn, whose light the terrain would bake.
+        let [x, z] = ground.spawn_column();
+        let origin = column_origin(x, z);
         let raw = ground
-            .column([0, 0])
+            .column(origin)
             .unwrap()
             .to_kiwi(false, &[])
             .encode()
             .unwrap();
-        let blob = terrain.encode_column([0, 0], false, &[]).unwrap().column;
+        let blob = terrain.encode_column(origin, false, &[]).unwrap().column;
         assert_eq!(*blob, *kiwi::deflate_column_at(&raw, 9).unwrap());
         assert!(blob.len() <= kiwi::deflate_column(&raw).unwrap().len());
         assert_eq!(kiwi::inflate_column(&blob).unwrap(), raw);

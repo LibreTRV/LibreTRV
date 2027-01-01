@@ -32,6 +32,7 @@ mod dino;
 mod dragon;
 mod fae;
 mod flood;
+mod formula;
 mod frontier;
 mod giantlands;
 mod highlands;
@@ -1172,6 +1173,12 @@ pub(crate) trait Shape: Send + Sync + fmt::Debug {
     /// The height the plateau flattens toward when the spawn stands in its zone.
     fn base(&self) -> f64;
 
+    /// [`Shape::base`] for a spawn on the block column `(x, z)`.
+    fn base_at(&self, x: i32, z: i32) -> f64 {
+        let _ = (x, z);
+        self.base()
+    }
+
     /// Where an arrival stands when the spawn stands in its zone, if not on the plateau's base.
     fn spawn_floor(&self, at: &SettleAt<'_>) -> Option<i32> {
         let _ = at;
@@ -1276,6 +1283,9 @@ pub(crate) struct ZoneShape {
     /// The share of its land's quantile its field keeps on a sea's outline, if it falls
     /// ([`Coast`]).
     pub(crate) keep: Option<f64>,
+    /// Whether it is an official land's own formula ([`formula`]): it meets another such land by
+    /// the official blend ([`toolbox::weights`]).
+    pub(crate) formula: bool,
     /// Its part of the profile id: its module's version, mixed with its family's own file where
     /// that is an adventure2 world's ([`data::own_digest`]).
     pub(crate) version: u32,
@@ -1296,6 +1306,7 @@ impl ZoneShape {
             coast: None,
             sea: false,
             keep: None,
+            formula: false,
             version: shape.version(),
             shape,
         }
@@ -1310,12 +1321,15 @@ pub(crate) fn has_land(biome: Biome, land: &str) -> bool {
 
 /// The shape of a zone: its path's row of its family's file, else its family's row, else the
 /// legacy shape of `row`, its data/biomes.yaml row. `seeds` is its world's and its row's, the
-/// shape row's key's and its family's added. `floor_capped` is its world's floor cap.
+/// shape row's key's and its family's added. `floor_capped` is its world's floor cap. In a world of
+/// `formulas` (an adventure world) an official zone takes its land's formula where it has one
+/// ([`formula`]); every other world keeps the families' ground, which a club has built on.
 pub(crate) fn shape_of(
     zone: &ZoneRecipe,
     row: &'static BiomeGen,
     seeds: Seeds,
     floor_capped: bool,
+    formulas: bool,
 ) -> ZoneShape {
     let legacy = || ZoneShape::new(Arc::new(Legacy::new(row, seeds)), seeds);
     let Some(family) = Family::of(zone.biome) else {
@@ -1341,8 +1355,14 @@ pub(crate) fn shape_of(
         },
         floor_capped,
     };
-    let shape = (family.build(&build))
-        .unwrap_or_else(|error| panic!("data/shapes/{}.yaml: {key}: {error}", family.name()));
+    let land = (formulas && zone.official.is_some()).then(|| formula::row(key));
+    let land = land.flatten();
+    let shape = match land {
+        Some(land) => formula::build(&build, land),
+        None => family.build(&build),
+    };
+    let shape =
+        shape.unwrap_or_else(|error| panic!("data/shapes/{}.yaml: {key}: {error}", family.name()));
     let coast = file.coast.as_ref();
     ZoneShape {
         version: shape.version() ^ data::own_digest(family),
@@ -1351,6 +1371,7 @@ pub(crate) fn shape_of(
         coast: coast.map(|row| Coast { reach: row.reach }),
         sea: coast.is_some_and(|row| row.seas.iter().any(|sea| sea == key)),
         keep: coast.and_then(|row| row.keep.get(key).copied()),
+        formula: land.is_some(),
         ..ZoneShape::new(shape, build.seeds)
     }
 }

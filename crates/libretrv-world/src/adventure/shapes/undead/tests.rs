@@ -415,39 +415,40 @@ fn the_cursed_vale_matches_the_capture() {
 
 #[test]
 fn vale_arrival_over_solid_ground() {
-    // A world that starts in the vale: its caves and their mouths keep off the spawn, the plateau
-    // and its ramp, though they run on past the clearance.
-    let g = (1..=15)
+    // Worlds that start in the vale: their caves and their mouths keep off the spawn, the plateau
+    // and its ramp, though they run on past the clearance, where the land holds any.
+    let starts = (1..=15)
         .flat_map(|tier| (0..12).map(move |seed| (tier, seed)))
         .map(|(tier, seed)| ground(tier, seed))
-        .find(|g| {
+        .filter(|g| {
             let [sx, sz] = g.spawn_column();
             g.zone_at(sx, sz)
                 .is_some_and(|zone| g.recipe().zones[zone].biome == Biome::Undead)
-        })
-        .expect("a world that starts in the cursed vale");
-    let [sx, sz] = g.spawn_column();
-    let zone = g.zone_at(sx, sz);
+        });
     let (mut near, mut past) = (0, 0);
-    let reach = SPAWN_CLEAR as i32 + 48;
-    for x in sx - reach..=sx + reach {
-        for z in sz - reach..=sz + reach {
-            if g.zone_at(x, z) != zone {
-                continue;
-            }
-            let profile = g.profile_alone(x, z);
-            let banded = profile.layers.bands.iter().any(Option::is_some);
-            let (dx, dz) = (f64::from(x - sx), f64::from(z - sz));
-            if dx * dx + dz * dz < (SPAWN_CLEAR - 1.0) * (SPAWN_CLEAR - 1.0) {
-                assert!(!banded, "a void near the spawn at ({x}, {z})");
-                assert!(
-                    profile.height >= g.plateau() - 12,
-                    "a mouth near the spawn at ({x}, {z}): {}",
-                    profile.height
-                );
-                near += 1;
-            } else {
-                past += usize::from(banded);
+    for g in starts.take(4) {
+        let [sx, sz] = g.spawn_column();
+        let zone = g.zone_at(sx, sz);
+        let reach = SPAWN_CLEAR as i32 + 48;
+        for x in sx - reach..=sx + reach {
+            for z in sz - reach..=sz + reach {
+                if g.zone_at(x, z) != zone {
+                    continue;
+                }
+                let profile = g.profile_alone(x, z);
+                let banded = profile.layers.bands.iter().any(Option::is_some);
+                let (dx, dz) = (f64::from(x - sx), f64::from(z - sz));
+                if dx * dx + dz * dz < (SPAWN_CLEAR - 1.0) * (SPAWN_CLEAR - 1.0) {
+                    assert!(!banded, "a void near the spawn at ({x}, {z})");
+                    assert!(
+                        profile.height >= g.plateau() - 12,
+                        "a mouth near the spawn at ({x}, {z}): {}",
+                        profile.height
+                    );
+                    near += 1;
+                } else {
+                    past += usize::from(banded);
+                }
             }
         }
     }

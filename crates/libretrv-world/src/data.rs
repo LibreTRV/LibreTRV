@@ -2477,6 +2477,8 @@ pub(crate) const SHAPES_YAML: [(&str, &str); 13] = [
     ("spires", include_str!("../../../data/shapes/spires.yaml")),
     ("neon", include_str!("../../../data/shapes/neon.yaml")),
 ];
+/// The formulas of the official lands ([`crate::adventure`]'s `shapes::formula`).
+pub(crate) const FORMULAS_YAML: &str = include_str!("../../../data/shapes/formulas.yaml");
 const TUNING_YAML: &str = include_str!("../../../data/tuning.yaml");
 const TRAPS_YAML: &str = include_str!("../../../data/traps.yaml");
 const LOOT_YAML: &str = include_str!("../../../data/loot.yaml");

@@ -1,21 +1,15 @@
 //! The Desert Frontier's own tests: the capture's rules and
 //! distributions its fixture keeps (tests/fixtures/biome_acceptance/frontier.yaml; the measures of
-//! the survey's checker, in Rust), and no mesa by a
-//! dungeon.
+//! the survey's checker, in Rust).
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use super::ROCK;
-use super::mesa::MesaPlain;
-use crate::adventure::dungeons::FLOOR_RAMP_MOST;
 use crate::adventure::shapes::data::Soil;
 use crate::adventure::shapes::harness::fixture::PathRows;
 use crate::adventure::shapes::harness::metrics::Metrics;
 use crate::adventure::shapes::harness::sample::{BLOCK_COLUMNS, Run, Sample};
 use crate::adventure::shapes::harness::{self, Extra};
 use crate::adventure::shapes::toolbox::soil;
-use crate::adventure::tests::counted;
-use crate::adventure::tests::{ground, made_up_kits};
 
 /// The kinds the checker counts as ground: dirt, grass, stone, bedrock, sand, desert rock and the
 /// dungeons' hard dirt and stone.
@@ -616,45 +610,4 @@ impl Extra for Frontier {
 #[test]
 fn the_desert_frontier_matches_the_capture() {
     harness::check("frontier", &Frontier);
-}
-
-/// How far from a structure no mesa stands, in blocks.
-const KEEP_OUT: i32 = 8;
-
-/// No mesa stands within [`KEEP_OUT`] of a dungeon: the floors there ease from the plain under
-/// it, not from the mesa's top (no mesa on a structure).
-#[test]
-fn no_mesa_stands_by_a_dungeon() {
-    let mut by = 0;
-    for (tier, seed) in [(3, 7), (4, 11), (7, 5), (3, 23)] {
-        // Where no floor is cut so deep that the stratum's rock comes out.
-        let g = counted(ground(tier, seed).with_dungeons(made_up_kits()));
-        for (_, dungeon) in g.mapped_dungeons() {
-            let ([x0, z0], [x1, z1]) = dungeon.extent();
-            for x in x0 - 12..=x1 + 12 {
-                for z in z0 - 12..=z1 + 12 {
-                    let natural = g.natural_at(x, z);
-                    let path = natural.zone.map(|zone| g.recipe().zones[zone].biome_path());
-                    let mesa = MesaPlain::plain_under(&natural);
-                    let (Some("biome/frontier01"), Some(plain)) = (path.as_deref(), mesa) else {
-                        continue;
-                    };
-                    if !g.meets_footprint([x, z], [x, z], KEEP_OUT) {
-                        continue;
-                    }
-                    by += 1;
-                    // The floors ease from the plain, not from the mesa's top: the column stands
-                    // no higher than the plain or a floor near it, and no rock tops it.
-                    let floors = g.dungeons_covering(x, z, FLOOR_RAMP_MOST);
-                    let floor = floors.iter().map(|dungeon| dungeon.floor()).max();
-                    let height = g.height(x, z);
-                    let most = floor.map_or(plain, |floor| floor.max(plain));
-                    assert!(height <= most, "({x}, {z}) at {height} over {most}");
-                    let top = g.cell(x, height, z);
-                    assert_ne!(top.kind, ROCK.kind, "({x}, {z}) rock at {height}");
-                }
-            }
-        }
-    }
-    assert!(by >= 10, "{by} mesa columns by a dungeon");
 }

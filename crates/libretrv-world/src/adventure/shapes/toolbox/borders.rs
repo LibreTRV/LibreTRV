@@ -17,7 +17,7 @@ pub(crate) const WARPED_WITHIN: f64 = 35.0;
 
 /// How far the warp moves an outline's point, in blocks, at most: 10 along x and 10 along z
 /// (`zones::warp`), with a margin.
-const WARP_SHIFT: f64 = 15.0;
+pub(super) const WARP_SHIFT: f64 = 15.0;
 
 /// A block column's border distances, in blocks.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -63,6 +63,30 @@ impl Pieces {
             .fold(f64::INFINITY, f64::min)
     }
 
+    /// How deep `p` lies inside its outline: its distance to it, negative outside.
+    pub(super) fn depth(&self, p: [f64; 2]) -> f64 {
+        let ends = self.points.iter().skip(1).chain(self.points.first());
+        let (mut nearest, mut inside) = (f64::INFINITY, false);
+        for ((a, _), (b, _)) in self.points.iter().zip(ends) {
+            let (a, b) = (a.map(f64::from), b.map(f64::from));
+            nearest = nearest.min(to_segment(p, a, b));
+            // The segments a ray from `p` along x crosses: an odd number from inside.
+            if (a[1] > p[1]) != (b[1] > p[1]) {
+                let crossed = a[0] + (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]);
+                inside ^= p[0] < crossed;
+            }
+        }
+        if inside { nearest } else { -nearest }
+    }
+
+    /// The outline through `points`: a recorded world's, for a test.
+    #[cfg(test)]
+    pub(crate) fn through(points: impl Iterator<Item = [f32; 2]>) -> Self {
+        Self {
+            points: points.map(|p| (p, None)).collect(),
+        }
+    }
+
     fn across(&self) -> impl Iterator<Item = Hex> + '_ {
         self.points.iter().filter_map(|&(_, across)| across)
     }
@@ -82,7 +106,7 @@ pub(crate) fn to_segment(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
 }
 
 /// The warped outline of `hex`'s cell, kept by `ground` for the next reads.
-fn pieces(ground: &AdventureGround, hex: Hex) -> Arc<Pieces> {
+pub(super) fn pieces(ground: &AdventureGround, hex: Hex) -> Arc<Pieces> {
     if let Some(found) = ground.outlines.get(&hex) {
         return found;
     }

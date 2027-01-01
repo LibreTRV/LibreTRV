@@ -3,7 +3,7 @@
 //! nodes, the soil tree, the 3:0 hex-border wedge, Worley cells and contour distances. Then a
 //! noise mapped onto height quantiles, an adventure2 family's own sea, and the flood grounds'
 //! shared rules. Those are the bedrock's top, the border band, the world's floor and the noisy
-//! caps.
+//! caps. The cells' weights in the official blend stand in `weights`.
 
 pub(crate) mod band;
 pub(crate) mod bedrock;
@@ -20,4 +20,5 @@ pub(crate) mod quantiles;
 pub(crate) mod sea;
 pub(crate) mod soil;
 pub(crate) mod wedge;
+pub(crate) mod weights;
 pub(crate) mod worley;

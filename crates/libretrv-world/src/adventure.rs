@@ -51,6 +51,7 @@ use harvest::{
     Grown, HarvestField, HarvestGround, HarvestLayer, HarvestObject, HarvestTable, Seat, Spot,
 };
 use ore::{NodeKind, NodeScale, OreField, OreGround, OreLayer, OreNode, OreTable, Place};
+use shapes::toolbox::weights::Weights;
 use shapes::{
     Add, ComposeAt, GroundCtx, Layers, Level, Overlay, SettleAt, Shape, StampCache, StampKey,
 };
@@ -940,10 +941,12 @@ impl Packed {
     }
 }
 
-/// A map column's 16 * 16 blends, by `x * 16 + z` within it, and the cells near it.
+/// A map column's 16 * 16 blends, by `x * 16 + z` within it, the cells near it, and how they weigh
+/// in the official blend.
 struct NaturalTile {
     blends: [Packed; (COLUMN_EDGE * COLUMN_EDGE) as usize],
     sites: Option<Sites>,
+    weights: Option<Arc<Weights>>,
 }
 
 /// The blends of the block columns read lately, by map column: the movement reads, the
@@ -988,11 +991,25 @@ impl Naturals {
         *tile.sites.get_or_insert_with(sites)
     }
 
+    /// How the cells near the map column at `origin` weigh in it, `weights` working it out the
+    /// first time.
+    fn weights(&self, origin: [i32; 2], weights: impl FnOnce() -> Arc<Weights>) -> Arc<Weights> {
+        let tile = self.tile((origin[0], origin[1]));
+        let known = || tile.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(weights) = &known().weights {
+            return Arc::clone(weights);
+        }
+        let made = weights();
+        known().weights = Some(Arc::clone(&made));
+        made
+    }
+
     fn tile(&self, origin: (i32, i32)) -> Arc<Mutex<NaturalTile>> {
         self.0.get(&origin).unwrap_or_else(|| {
             let tile = Arc::new(Mutex::new(NaturalTile {
                 blends: [Packed::default(); 256],
                 sites: None,
+                weights: None,
             }));
             self.0.put(origin, Arc::clone(&tile));
             tile
@@ -1227,7 +1244,8 @@ impl AdventureGround {
         let sea = Self::families(&recipe).find_map(shapes::sea);
         let covered_deep = Self::families(&recipe).any(|f| shapes::data::file(f).covered_deep);
         let floor_capped = Self::floor_drawn(&recipe, seed).unwrap_or(false);
-        let shapes = Self::zone_shapes(grounds(), &rows, seed, floor_capped);
+        let formulas = recipe.realm == Realm::Adventure;
+        let shapes = Self::zone_shapes(grounds(), &rows, seed, floor_capped, formulas);
         // The farthest ring a zone's placement names: a fixed hex's distance, a weighted zone's
         // first ring, or a ring zone's or a scattered zone's last. Past it the ring rule decides,
         // without the weighted rule's noise.
@@ -1416,12 +1434,14 @@ impl AdventureGround {
     }
 
     /// The shape of each ground of `grounds`, `rows` their data/biomes.yaml rows, `seed` the
-    /// ground's, `floor_capped` its world's floor cap ([`shapes::toolbox::floor`]).
+    /// ground's, `floor_capped` its world's floor cap ([`shapes::toolbox::floor`]), `formulas`
+    /// whether its official lands take their formulas ([`shapes::shape_of`]).
     fn zone_shapes<'a>(
         grounds: impl Iterator<Item = &'a ZoneRecipe>,
         rows: &[&'static BiomeGen],
         seed: u64,
         floor_capped: bool,
+        formulas: bool,
     ) -> Vec<shapes::ZoneShape> {
         (grounds.zip(rows))
             .map(|(zone, &row)| {
@@ -1433,7 +1453,7 @@ impl AdventureGround {
                     key: zone_seed,
                     family: zone_seed,
                 };
-                shapes::shape_of(zone, row, seeds, floor_capped)
+                shapes::shape_of(zone, row, seeds, floor_capped, formulas)
             })
             .collect()
     }
@@ -1459,7 +1479,8 @@ impl AdventureGround {
         }
         let (alternate_zones, _) = Self::grounds_of(&self.recipe);
         let grounds = (self.recipe.zones.iter()).chain(alternate_zones.iter().map(|(_, z)| z));
-        self.shapes = Self::zone_shapes(grounds, &self.rows, self.seed, capped);
+        let formulas = self.recipe.realm == Realm::Adventure;
+        self.shapes = Self::zone_shapes(grounds, &self.rows, self.seed, capped, formulas);
         self.forget();
         self.settle_plateau();
         self
@@ -1484,7 +1505,9 @@ impl AdventureGround {
         // Two blocks over the default sea (a dry arrival); level with the top of a family's
         // own.
         let least = self.sea.map_or(SEA_LEVEL + 2, |sea| sea.level);
-        let base = zone.map_or(f64::from(least), |zone| self.shapes[zone].shape.base());
+        let base = zone.map_or(f64::from(least), |zone| {
+            self.shapes[zone].shape.base_at(x, z)
+        });
         // A gem world's start too, once its ship floats there; dry ground at the sea's level
         // without one.
         if self.start_ship() || self.starts_afloat(self.spawn_hex) {
@@ -2181,8 +2204,42 @@ impl AdventureGround {
     }
 
     /// The blended height at `(x, z)` (step 2), before the plateau, the column's
-    /// zone `zone`, and whether a flooding zone weighs in it.
+    /// zone `zone`, and whether a flooding zone weighs in it. A column of an official land's formula
+    /// takes the official blend of its cells ([`Weights`]), and the families' as far as a ground
+    /// without one reaches into it, all of it on that ground's outline, where the two sides meet.
     fn blended(&self, sites: &Sites, x: i32, z: i32, zone: Option<usize>) -> Blend {
+        let formula = |zone: Option<usize>| zone.is_some_and(|zone| self.shapes[zone].formula);
+        if !formula(zone) {
+            return self.family_blended(sites, x, z, zone);
+        }
+        let origin = column_origin(x, z);
+        let weights = (self.naturals).weights(origin, || Weights::of(self, sites, origin));
+        // No formula reads how far inside its land a column lies.
+        let field = |zone: Option<usize>| {
+            let inner = if formula(zone) {
+                f64::INFINITY
+            } else {
+                inner(&Self::near(sites, x, z), zone)
+            };
+            self.field(zone, x, z, inner)
+        };
+        let official = weights.blend([x - origin[0], z - origin[1]], zone, field, formula);
+        if official.other <= 0.0 {
+            return Blend {
+                height: official.height,
+                sea: false,
+                spill: None,
+            };
+        }
+        let family = self.family_blended(sites, x, z, zone);
+        Blend {
+            height: official.height + official.other * (family.height - official.height),
+            ..family
+        }
+    }
+
+    /// [`AdventureGround::blended`] by the families' law ([`shapes::Blend`]).
+    fn family_blended(&self, sites: &Sites, x: i32, z: i32, zone: Option<usize>) -> Blend {
         let near = Self::near(sites, x, z);
         // Each zone's field once: its cells share it, as they share its `inner`.
         let mut fields = [(None, 0.0); NEIGHBOURHOOD + 1];

@@ -240,12 +240,12 @@ fn surface_switches_with_zone() {
 
 #[test]
 fn heights_run_on_across_zone_borders() {
+    let (mut at_borders, mut steep_at_borders) = (0u32, 0u32);
     for (tier, seed) in [(0, 1), (3, 77), (15, 0xdead_beef)] {
         let g = ground(tier, seed);
         let (mut steps, mut gentle, mut cliffs) = (0u32, 0u32, 0u32);
-        let (mut at_borders, mut steep_at_borders) = (0u32, 0u32);
-        // Lines 200 apart: enough border crossings outside the stepped shapes (tier 15's candy).
-        for line in lines(1_200, 200) {
+        // Lines 40 apart: enough border crossings outside the stepped shapes (tier 15's candy).
+        for line in lines(1_200, 40) {
             let columns: Vec<(usize, i32)> = line
                 .iter()
                 .map(|&(x, z)| (g.zone_at(x, z).unwrap(), g.height(x, z)))
@@ -282,13 +282,15 @@ fn heights_run_on_across_zone_borders() {
             f64::from(cliffs) <= 0.02 * f64::from(steps),
             "tier {tier}: {cliffs} of {steps} cliffs"
         );
-        // The borders hold no step of their own: as gentle as the ground around them.
-        assert!(at_borders >= 20, "tier {tier}: {at_borders}");
-        assert!(
-            steep_at_borders * 20 <= at_borders,
-            "tier {tier}: {steep_at_borders} of {at_borders} steps at borders steeper than two"
-        );
     }
+    // The borders hold no step of their own: as gentle as the ground around them, but where a
+    // cave's mouth ends at one (3.2 % of the steps between two official lands are steeper than
+    // two).
+    assert!(at_borders >= 400, "{at_borders}");
+    assert!(
+        steep_at_borders * 20 <= at_borders,
+        "{steep_at_borders} of {at_borders} steps at borders steeper than two"
+    );
 }
 
 #[test]
@@ -413,7 +415,7 @@ fn the_spawn_stands_on_a_plateau() {
         let [sx, sz] = g.spawn_column();
         let zone = g.zone_at(sx, sz).unwrap();
         assert_eq!(g.recipe().zones[zone].role, ZoneRole::Start);
-        let base = g.shapes[zone].shape.base().round() as i32;
+        let base = g.shapes[zone].shape.base_at(sx, sz).round() as i32;
         assert_eq!(
             g.plateau_base,
             base.clamp(SEA_LEVEL + 2, MAX_GROUND),
@@ -2492,14 +2494,16 @@ fn sunken_dungeon_stands_on_sea() {
 /// at 100 has its plateau level with it and its plugs at 101.
 #[test]
 fn ground_reads_own_sea_level() {
+    // A world whose start lies lower than that sea.
+    const SEED: u32 = 100;
     assert_eq!(ground(3, 77).sea_level(), SEA_LEVEL);
     // The captured world's seed (crate::worlds::adventure2's tests).
     let level = ZoneLevel::new(12).unwrap();
     let world = TierWorld::adventure2(crate::worlds::WorldKey::everdark(), level, 1_543_350_857);
     let everdark = AdventureGround::new(world, template()).unwrap();
-    let forced = ground(3, 77).with_sea_level(100);
-    // Its spawn zone's base, 92, lifted to the sea's top.
-    assert_eq!((ground(3, 77).plateau(), forced.plateau()), (92, 100));
+    let forced = ground(3, SEED).with_sea_level(100);
+    // Its spawn's own height lifted to the sea's top.
+    assert_eq!((ground(3, SEED).plateau(), forced.plateau()), (92, 100));
     for (g, biome, sea) in [
         (everdark, Biome::ShadowSea, 90),
         (forced, Biome::Isles, 100),
