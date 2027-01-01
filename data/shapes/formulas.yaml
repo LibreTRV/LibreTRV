@@ -538,3 +538,14 @@ lands:
           fill: lava
           level: 49
           open: !steps [[1, 51], [0.75, 52]]
+
+  # Sundered Uplands: low rolling ground, plates of rock that float about y 127, and spiral ramps between the two, one a
+  # square. Under a plate the ground lies as many blocks lower as it is thick.
+  giantlands_01:
+    shifted: {noise: [3, 600, 850], to: [57.5, 77.5]}
+    fixed:
+      plates:
+        thick: {absslice: [2, 80, 60], octaves: [2.1379, 11.88], to: [-16, 13]}
+        rim: [0.6, 1]
+        slab: {mid: 127, most: 14, arrival: 8}
+        ramps: {cell: 128, gap: [33, 52.8], thick: [2, 3.2], inner: [4, 6.4], outer: [10, 16], high: 135, taper: [120, 148]}

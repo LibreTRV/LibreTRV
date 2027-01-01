@@ -373,6 +373,76 @@ fn recorded_plates_stand() {
     assert!(share(ground) >= 95.0 && share(plates) >= 95.0);
 }
 
+/// Every square of the Sundered Uplands holds a ramp that a player can walk, block by block, from
+/// the low ground up to the plates.
+#[test]
+fn ramps_lead_up_to_the_plates() {
+    const SQUARE: i32 = 128;
+    let g = ground(13, 5);
+    let uplands = |x: i32, z: i32| {
+        g.zone_at(x, z).is_some_and(|zone| {
+            g.recipe().zones[zone]
+                .biome_path()
+                .ends_with("giantlands_01")
+        })
+    };
+    let squares = (-16..16).flat_map(|i| (-16..16).map(move |j| [i, j]));
+    let (mut walked, mut seen) = (0, 0);
+    for [i, j] in squares {
+        let low = [i * SQUARE, j * SQUARE];
+        let near = (-1..=5).flat_map(|a| (-1..=5).map(move |b| [32 * a, 32 * b]));
+        if !near
+            .into_iter()
+            .all(|[a, b]| uplands(low[0] + a, low[1] + b))
+        {
+            continue;
+        }
+        let columns: Vec<_> = (0..SQUARE / 16)
+            .flat_map(|a| (0..SQUARE / 16).map(move |b| [low[0] + 16 * a, low[1] + 16 * b]))
+            .map(|origin| g.column(origin).unwrap())
+            .collect();
+        let solid = |[x, y, z]: [i32; 3]| {
+            // Within the square and a column: the conversions are exact.
+            let column = &columns[(x / 16 * (SQUARE / 16) + z / 16) as usize];
+            let cell = column.cell((x % 16) as usize, y as usize, (z % 16) as usize);
+            cell.is_some_and(|cell| matches!(cell.kind, 1..=3))
+        };
+        let stands = |[x, y, z]: [i32; 3]| {
+            solid([x, y, z]) && !solid([x, y + 1, z]) && !solid([x, y + 2, z])
+        };
+        let mut next: Vec<[i32; 3]> = (0..SQUARE)
+            .flat_map(|x| (0..SQUARE).map(move |z| [x, z]))
+            .filter_map(|[x, z]| {
+                let y = (4..100).find(|&y| !solid([x, y, z]))? - 1;
+                stands([x, y, z]).then_some([x, y, z])
+            })
+            .collect();
+        let mut been: std::collections::BTreeSet<[i32; 3]> = next.iter().copied().collect();
+        let mut up = false;
+        while let Some([x, y, z]) = next.pop() {
+            if y >= 124 {
+                up = true;
+                break;
+            }
+            for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                let (x, z) = (x + dx, z + dz);
+                if !(0..SQUARE).contains(&x) || !(0..SQUARE).contains(&z) {
+                    continue;
+                }
+                let step = (y - 2..=y + 1).map(|y| [x, y, z]).filter(|&at| stands(at));
+                next.extend(step.filter(|&at| been.insert(at)));
+            }
+        }
+        seen += 1;
+        walked += usize::from(up);
+        if seen >= 12 {
+            break;
+        }
+    }
+    assert!(seen >= 6, "{seen} squares");
+    assert_eq!(walked, seen);
+}
+
 /// Where two zones meet, by the official blend over the recorded worlds' outlines, and the liquids
 /// that stand past them.
 #[test]
