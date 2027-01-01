@@ -72,8 +72,25 @@ pub struct FixtureDef {
     pub stats: Vec<Vec<Modifier>>,
     /// Each tier's effect beyond its stats, worn by the members; empty for none.
     pub effects: Vec<String>,
+    /// What it adds to what falls for the members; empty for nothing.
+    pub loot: Vec<FixtureLoot>,
     /// A generator's rent factors: the types it serves, and its factor by tier.
     pub upkeep: Option<(Vec<u8>, [f32; 3])>,
+}
+
+/// Rolls of data/loot_tags.yaml that a fixture adds to those of a source.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FixtureLoot {
+    /// The tag of the sources it adds to.
+    pub on: String,
+    /// The tag whose rolls it adds.
+    pub table: String,
+    /// How much of their chances each tier gives, 0 for none.
+    pub factors: [f32; 3],
+    /// The gem worlds whose boxes its `gem_box` rolls give, one drawn for each find; the world's own where there is none.
+    #[serde(default)]
+    pub worlds: Vec<String>,
 }
 
 impl FixtureDef {
@@ -128,6 +145,8 @@ struct FileFixture {
     #[serde(default)]
     effects: Vec<String>,
     #[serde(default)]
+    loot: Vec<FixtureLoot>,
+    #[serde(default)]
     upkeep: Option<FileUpkeep>,
 }
 
@@ -175,6 +194,7 @@ impl FixtureData {
                     sold: fixture.sold,
                     stats,
                     effects: fixture.effects,
+                    loot: fixture.loot,
                     upkeep: fixture.upkeep.map(|upkeep| (upkeep.types, upkeep.factors)),
                 })
             })
@@ -452,6 +472,18 @@ impl Fixtures {
             .collect()
     }
 
+    /// What the active fixtures add to the members' loot at `now` ([`FixtureDef::loot`]), each with its tier's factor.
+    pub fn loot(&self, now: i64) -> impl Iterator<Item = (&'static FixtureLoot, f32)> {
+        let active = self.owned.values().filter(move |it| self.active(it, now));
+        active.flat_map(|owned| {
+            let rows = data().get(&owned.prefab).map(|def| def.loot.iter());
+            let tier = usize::from(owned.tier);
+            let rows = rows.into_iter().flatten();
+            rows.filter_map(move |row| Some((row, *row.factors.get(tier)?)))
+                .filter(|(_, factor)| *factor > 0.0)
+        })
+    }
+
     /// Whether the fixture `prefab` stands active at `now` (the `fixtureactive` requirement).
     #[must_use]
     pub fn is_active(&self, prefab: &str, now: i64) -> bool {
@@ -469,46 +501,38 @@ fn owned_of(row: FixtureRow) -> Owned {
     }
 }
 
-/// The world types the buffs never reach (inst `effects/club_dmg_autoremove`'s refusal).
-pub const NO_BUFF_WORLDS: [i64; 3] = [10, 12, 17];
-
-/// The buffs `account`'s primary club gives it at `now` in a world of `kind`, PvP on or
-/// off. PvP takes them away, after the wiki's "outside Battle Arenas".
+/// The buffs `account`'s primary club gives it at `now`, in any world: recordings show them in the hub, the Geode hub, a
+/// cave, a gem world and the Shadow Tower's. PvP takes them away, after the wiki's "outside Battle Arenas".
 #[must_use]
-pub fn buffs_of(
-    book: &Book,
-    account: AccountId,
-    (kind, pvp): (libretrv_store::WorldKind, bool),
-    now: i64,
-) -> Vec<Modifier> {
-    if pvp || NO_BUFF_WORLDS.contains(&crate::converters::world_type(kind)) {
-        return Vec::new();
-    }
-    let primary = book
-        .badge(account)
-        .primary
-        .and_then(|(club, _)| book.club(club));
-    primary
-        .map(|club| club.fixtures.buffs(now))
-        .unwrap_or_default()
+pub fn buffs_of(book: &Book, account: AccountId, pvp: bool, now: i64) -> Vec<Modifier> {
+    let club = giving(book, account, pvp);
+    club.map_or_else(Vec::new, |club| club.fixtures.buffs(now))
 }
 
-/// The effects `account`'s primary club's active fixtures put on it at `now` beyond their buffs, in
-/// a world of `kind`, PvP on or off: where [`buffs_of`] gives buffs.
+/// The effects `account`'s primary club's active fixtures put on it at `now` beyond their buffs, where [`buffs_of`]
+/// gives buffs.
 #[must_use]
-pub fn effects_of(
+pub fn effects_of(book: &Book, account: AccountId, pvp: bool, now: i64) -> Vec<String> {
+    let club = giving(book, account, pvp);
+    club.map_or_else(Vec::new, |club| club.fixtures.effects(now))
+}
+
+/// What `account`'s primary club's active fixtures add at `now` to what falls for it, where [`buffs_of`] gives buffs.
+#[must_use]
+pub fn loot_of(
     book: &Book,
     account: AccountId,
-    (kind, pvp): (libretrv_store::WorldKind, bool),
+    pvp: bool,
     now: i64,
-) -> Vec<String> {
-    if pvp || NO_BUFF_WORLDS.contains(&crate::converters::world_type(kind)) {
-        return Vec::new();
-    }
-    let primary = book.badge(account).primary;
-    let club = primary.and_then(|(club, _)| book.club(club));
-    club.map(|club| club.fixtures.effects(now))
-        .unwrap_or_default()
+) -> Vec<(&'static FixtureLoot, f32)> {
+    let club = giving(book, account, pvp);
+    club.map_or_else(Vec::new, |club| club.fixtures.loot(now).collect())
+}
+
+/// The club whose fixtures serve `account`, with PvP on or off.
+fn giving(book: &Book, account: AccountId, pvp: bool) -> Option<&Club> {
+    let (club, _) = book.badge(account).primary.filter(|_| !pvp)?;
+    book.club(club)
 }
 
 /// The club's level as the client counts it, the record's f16: the `club/levels` row it holds,
@@ -993,4 +1017,54 @@ pub fn auto_pay(book: &Book, club: &Club, now: i64) -> Vec<ClubChange> {
         changes.push(logged);
     }
     changes
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::loot_tags::LootTags;
+
+    #[test]
+    fn a_paid_fixture_adds_its_tiers_loot() {
+        let stable = |tier, paid_until| {
+            let place = FixturePlace {
+                kind: 2,
+                index: 0,
+                at: [0; 3],
+                turns: 0,
+                by: AccountId(1),
+            };
+            let fixtures = vec![FixtureRow {
+                club: ClubId(1),
+                slot: 2,
+                prefab: "placeable/fixture/stable".into(),
+                tier,
+                paid_until,
+                place: Some(place),
+            }];
+            let held = Fixtures::from_rows(ClubFixtureRows {
+                fixtures,
+                ..Default::default()
+            });
+            let added = held.loot(1_000);
+            added.map(|(_, factor)| factor).collect::<Vec<_>>()
+        };
+        assert_eq!(stable(0, 2_000), [1.0]);
+        assert_eq!(stable(2, 2_000), [4.0, 4.0, 4.0]);
+        assert!(stable(2, 1_000).is_empty());
+    }
+
+    #[test]
+    fn fixture_loot_is_known() {
+        let rolls = LootTags::builtin();
+        let rules = crate::data::Data::builtin();
+        let rows = data().fixtures.iter().flat_map(|def| &def.loot);
+        for row in rows {
+            assert!(!rolls.rolls(&row.table).is_empty(), "{}", row.table);
+            assert!(!rolls.rolls(&row.on).is_empty(), "{}", row.on);
+            for world in &row.worlds {
+                assert!(rules.loot().gem_box(9, Some(world)) != rules.loot().gem_box(9, None));
+            }
+        }
+    }
 }

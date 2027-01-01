@@ -38,9 +38,11 @@ stand: [100, 200, 300]
 # catalogs; wiki "not available"). `stats` per tier. `effects` per tier is the effect beyond stats
 # its members wear (the flask's consume listener, `abilities/fixture/flask_effect_N`: a charge back
 # on 1, 2 or 3 % of drinks, inst). `upkeep` is the generators' {types, factors}. The fixtures
-# without stats act elsewhere or not yet. The dormitory and the Rally act through the heroes, the
-# market through the stand and its merchants (data/merchants.yaml). The spotlight's beams and the
-# stable's leashes act as switches (not built).
+# without stats act elsewhere. The dormitory and the Rally act through the heroes, the market through
+# the stand and its merchants (data/merchants.yaml), the spotlight through its switch, too. The
+# stable's leash blocks hold nothing (not built). `loot` is what a fixture's text says it makes fall for
+# the members: the rolls of the tag `table` (data/loot_tags.yaml) beside those of the tag `on`, their
+# chances times the tier's factor, its `gem_box` rolls of one of the gem worlds `worlds`.
 fixtures:
   - {prefab: placeable/fixture/vault, kind: 0, level: 1, costs: [0, 1000, 5000], rents: [0, 0, 0], blueprint: fixtures/fixture_vault, sold: false}
   - {prefab: placeable/fixture/adventure, kind: 0, level: 1, costs: [0, 2500, 10000], rents: [0, 0, 0], blueprint: fixtures/fixture_adventure, sold: false}
@@ -118,6 +120,10 @@ fixtures:
     costs: [900, 2080, 4260]
     rents: [135, 180, 270]
     blueprint: fixtures/fixture_stable
+    loot:
+      - {on: raredrop, table: fixture_stable_1, factors: [1, 2, 4]}
+      - {on: raredrop, table: fixture_stable_2, factors: [0, 2, 4]}
+      - {on: raredrop, table: fixture_stable_3, factors: [0, 0, 4]}
     stats:
       - [[9, 1, 2.0, stable1fixturemods, 1]]
       - [[9, 1, 3.0, stable2fixturemods, 1]]
@@ -128,6 +134,7 @@ fixtures:
     costs: [900, 1540, 3630]
     rents: [135, 180, 270]
     blueprint: fixtures/fixture_spotlight
+    loot: [{on: plasmium, table: fixture_spotlight, factors: [1, 2, 3]}]
     stats:
       - [[26, 3, 0.0, glide_movespeed, 3], [26, 2, 105.0, spotlight1fixturemods, 1]]
       - [[26, 3, 0.0, glide_movespeed, 3], [26, 2, 110.0, spotlight2fixturemods, 1]]
@@ -146,6 +153,7 @@ fixtures:
     costs: [3600, 5320, 8040]
     rents: [540, 720, 1080]
     blueprint: fixtures/fixture_hoard
+    loot: [{on: raredrop, table: fixture_hoard, factors: [1, 2, 4]}]
     stats:
       - [[13, 1, 100.0, hoard1fixturemods, 1]]
       - [[13, 1, 150.0, hoard2fixturemods, 1]]
@@ -157,6 +165,7 @@ fixtures:
     costs: [5000, 7000, 10000]
     rents: [375, 500, 750]
     blueprint: fixtures/fixture_gem
+    loot: [{on: raredrop, table: fixture_gem, factors: [1, 2, 4], worlds: [drowned, skylands, igneous]}]
     stats:
       - [[33, 1, 5.0, gem1fixturemods, 51]]
       - [[33, 1, 10.0, gem2fixturemods, 51]]
