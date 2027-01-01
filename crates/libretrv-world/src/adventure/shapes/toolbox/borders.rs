@@ -42,6 +42,10 @@ pub(crate) struct Pieces {
     /// Its points in turn, each with the hex across the segment from it to the next one, the last
     /// one's going to the first.
     points: Box<[([f32; 2], Option<Hex>)]>,
+    /// The lowest and the highest x and z of its points.
+    bounds: [[f64; 2]; 2],
+    /// How far its longest segment runs along x or z.
+    longest: f64,
 }
 
 impl Pieces {
@@ -51,7 +55,25 @@ impl Pieces {
         let points = (edges.iter())
             .flat_map(|(points, across)| points.iter().map(move |&p| (p, *across)))
             .collect();
-        Self { points }
+        Self::new(points)
+    }
+
+    fn new(points: Box<[([f32; 2], Option<Hex>)]>) -> Self {
+        let bound = |pick: fn(f32, f32) -> f32, from: f32| {
+            (points.iter()).fold([from; 2], |[x, z], (p, _)| [pick(x, p[0]), pick(z, p[1])])
+        };
+        let bounds = [
+            bound(f32::min, f32::INFINITY),
+            bound(f32::max, f32::NEG_INFINITY),
+        ];
+        let ends = points.iter().skip(1).chain(points.first());
+        let runs = (points.iter().zip(ends))
+            .map(|((a, _), (b, _))| (b[0] - a[0]).abs().max((b[1] - a[1]).abs()));
+        Self {
+            bounds: bounds.map(|bound| bound.map(f64::from)),
+            longest: runs.fold(0.0, f32::max).into(),
+            points,
+        }
     }
 
     /// The distance from `p` to its segments whose hex across `counts`.
@@ -63,28 +85,48 @@ impl Pieces {
             .fold(f64::INFINITY, f64::min)
     }
 
-    /// How deep `p` lies inside its outline: its distance to it, negative outside.
-    pub(super) fn depth(&self, p: [f64; 2]) -> f64 {
-        let ends = self.points.iter().skip(1).chain(self.points.first());
-        let (mut nearest, mut inside) = (f64::INFINITY, false);
-        for ((a, _), (b, _)) in self.points.iter().zip(ends) {
-            let (a, b) = (a.map(f64::from), b.map(f64::from));
-            nearest = nearest.min(to_segment(p, a, b));
-            // The segments a ray from `p` along x crosses: an odd number from inside.
-            if (a[1] > p[1]) != (b[1] > p[1]) {
-                let crossed = a[0] + (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]);
-                inside ^= p[0] < crossed;
-            }
+    /// How deep `p` lies inside its outline: its distance to it, negative outside, and `most` at
+    /// most either way.
+    pub(super) fn depth(&self, [x, z]: [f64; 2], most: f64) -> f64 {
+        let [low, high] = self.bounds;
+        let outside = |v: f64, axis: usize| v < low[axis] - most || v > high[axis] + most;
+        if outside(x, 0) || outside(z, 1) {
+            return -most;
         }
-        if inside { nearest } else { -nearest }
+        let ends = self.points.iter().skip(1).chain(self.points.first());
+        let far = most + self.longest;
+        let (mut nearest, mut inside) = (most * most, false);
+        for ((a, _), (b, _)) in self.points.iter().zip(ends) {
+            let (ax, az) = (f64::from(a[0]), f64::from(a[1]));
+            let (dx, dz) = (f64::from(b[0]) - ax, f64::from(b[1]) - az);
+            let (px, pz) = (x - ax, z - az);
+            // The segments a ray from `p` along x crosses: an odd number from inside.
+            if (pz < 0.0) != (pz < dz) {
+                inside ^= px < dx * pz / dz;
+            }
+            if px.abs() > far || pz.abs() > far {
+                continue;
+            }
+            // The nearest point of the segment, without dividing where it is an end.
+            let (along, length) = (px * dx + pz * dz, dx * dx + dz * dz);
+            let squared = if along <= 0.0 {
+                px * px + pz * pz
+            } else if along >= length {
+                (px - dx) * (px - dx) + (pz - dz) * (pz - dz)
+            } else {
+                let across = px * dz - pz * dx;
+                across * across / length
+            };
+            nearest = nearest.min(squared);
+        }
+        let depth = nearest.sqrt();
+        if inside { depth } else { -depth }
     }
 
     /// The outline through `points`: a recorded world's, for a test.
     #[cfg(test)]
     pub(crate) fn through(points: impl Iterator<Item = [f32; 2]>) -> Self {
-        Self {
-            points: points.map(|p| (p, None)).collect(),
-        }
+        Self::new(points.map(|p| (p, None)).collect())
     }
 
     fn across(&self) -> impl Iterator<Item = Hex> + '_ {

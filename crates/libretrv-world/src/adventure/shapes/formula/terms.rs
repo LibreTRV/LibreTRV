@@ -149,6 +149,8 @@ struct Mesa {
     surface: Sampler,
     push: Option<Sampler>,
     least: f32,
+    /// The most the stretched surface rises for a block over the pivot, under the highest push.
+    steepest: f32,
 }
 
 /// A land's height.
@@ -173,6 +175,14 @@ impl Height {
                     .map(|push| push.sampler(offset()))
                     .transpose()?,
                 least: mesa.least,
+                steepest: {
+                    // No curve that a push goes through passes its ends.
+                    let most = mesa
+                        .push
+                        .as_ref()
+                        .map_or(1.0, |push| push.to.0.max(push.to.1));
+                    STRETCH * most * most * most
+                },
             }),
             None => None,
         };
@@ -188,14 +198,11 @@ impl Height {
             return ground;
         };
         let over = mesa.surface.eval2(x, z) - mesa.pivot;
-        // The push only lifts what lies over the pivot, which no ground lies far under.
-        if over <= 0.0 && ground >= mesa.pivot {
+        // Where it can't break through at its steepest, the push needn't be read.
+        if mesa.pivot + mesa.steepest * over.max(0.0) <= ground {
             return ground;
         }
-        let push = mesa
-            .push
-            .as_ref()
-            .map_or(1.0, |push| push.eval2(x, z).max(mesa.least));
+        let push = (mesa.push.as_ref()).map_or(1.0, |push| push.eval2(x, z).max(mesa.least));
         ground.max(mesa.pivot + STRETCH * over * (push * push * push))
     }
 }

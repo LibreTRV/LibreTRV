@@ -166,7 +166,8 @@ fn a_columns_natural_is_kept_whole() {
         extra: 0xDEAD_BEEF,
     };
     let g = ground(0, 1);
-    g.naturals.put(5, -9, natural);
+    let (origin, index) = crate::adventure::Naturals::spot(5, -9);
+    g.naturals.tile(origin).put(index, natural);
     assert_eq!(g.naturals.get(5, -9), Some(natural));
 }
 

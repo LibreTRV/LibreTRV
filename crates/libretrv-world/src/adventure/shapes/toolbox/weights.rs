@@ -4,7 +4,7 @@
 //! d/40`, `d` the distance to its warped outline, positive inside. That ramp is worked out every 4
 //! blocks and laid out straight between. So a border reaches 20 blocks to each side.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use super::borders::{self, Pieces};
 use crate::adventure::{AdventureGround, Sites};
@@ -25,26 +25,49 @@ const HALF_DIAGONAL: f64 = 11.4;
 #[derive(Debug)]
 struct Ramp {
     zone: Option<usize>,
-    /// By `x`, then `z`.
-    at: [[f64; POINTS]; POINTS],
+    outline: Arc<Pieces>,
+    /// By `x`, then `z`, each worked out when first read: a planner reads a block column here and
+    /// there, and the outline is long.
+    points: [[OnceLock<f64>; POINTS]; POINTS],
 }
 
 impl Ramp {
-    /// The ramp at the block column `x` and `z` into the map column.
-    fn at(&self, x: i32, z: i32) -> f64 {
+    /// The ramp at the block column `x` and `z` into the map column at `origin`.
+    fn at(&self, origin: [i32; 2], x: i32, z: i32) -> f64 {
         // Both within the map column: the conversions are exact.
         let (i, j) = ((x / STEP) as usize, (z / STEP) as usize);
+        let point = |i: usize, j: usize| {
+            *self.points[i][j].get_or_init(|| {
+                let at = |k: usize, axis: usize| f64::from(origin[axis] + STEP * k as i32);
+                let depth = self.outline.depth([at(i, 0), at(j, 1)], REACH);
+                0.5 + depth / (2.0 * REACH)
+            })
+        };
         let part = |v: i32| f64::from(v % STEP) / f64::from(STEP);
         let (tx, tz) = (part(x), part(z));
-        let along = |j: usize| self.at[i][j] + (self.at[i + 1][j] - self.at[i][j]) * tx;
-        let (near, far) = (along(j), along(j + 1));
-        near + (far - near) * tz
+        let along = |j: usize| {
+            let near = point(i, j);
+            if x % STEP == 0 {
+                near
+            } else {
+                near + (point(i + 1, j) - near) * tx
+            }
+        };
+        let near = along(j);
+        if z % STEP == 0 {
+            near
+        } else {
+            near + (along(j + 1) - near) * tz
+        }
     }
 }
 
-/// The cells that weigh in a map column; none where one ground fills all of it.
+/// The cells that weigh in the map column at `origin`; none where one ground fills all of it.
 #[derive(Debug)]
-pub(crate) struct Weights(Vec<Ramp>);
+pub(crate) struct Weights {
+    origin: [i32; 2],
+    ramps: Vec<Ramp>,
+}
 
 /// What [`Weights::blend`] gives a block column.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -74,7 +97,7 @@ impl Weights {
             }
         });
         if near.clone().all(|at| sites[at].zone == mine.zone) {
-            return Arc::new(Self(Vec::new()));
+            return Arc::new(Self::over(origin, std::iter::empty()));
         }
         let cells = near.map(|at| (sites[at].zone, borders::pieces(ground, hexes[at])));
         Arc::new(Self::over(origin, cells))
@@ -86,22 +109,15 @@ impl Weights {
         origin: [i32; 2],
         cells: impl Iterator<Item = (Option<usize>, Arc<Pieces>)>,
     ) -> Self {
-        // A world's coordinates: the conversions are exact.
-        let point = |k: usize, axis: usize| f64::from(origin[axis] + STEP * k as i32);
         let ramps = cells.map(|(zone, outline)| Ramp {
             zone,
-            at: std::array::from_fn(|i| {
-                std::array::from_fn(|j| {
-                    let depth = outline.depth([point(i, 0), point(j, 1)]);
-                    (0.5 + depth / (2.0 * REACH)).clamp(0.0, 1.0)
-                })
-            }),
+            outline,
+            points: Default::default(),
         });
-        Self(
-            ramps
-                .filter(|ramp| ramp.at.as_flattened().iter().any(|&u| u > 0.0))
-                .collect(),
-        )
+        Self {
+            origin,
+            ramps: ramps.collect(),
+        }
     }
 
     /// The blend at the block column `x` and `z` into the map column, of the ground `own`: `field`
@@ -114,8 +130,8 @@ impl Weights {
         formula: impl Fn(Option<usize>) -> bool,
     ) -> Blended {
         let (mut sum, mut weights, mut other) = (0.0, 0.0, 0.0f64);
-        for ramp in &self.0 {
-            let u = ramp.at(x, z);
+        for ramp in &self.ramps {
+            let u = ramp.at(self.origin, x, z);
             if u > 0.0 {
                 let weight = smoothstep(u);
                 sum += weight * field(ramp.zone);

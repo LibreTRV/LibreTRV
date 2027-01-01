@@ -40,6 +40,18 @@ const GRAD3: [[f64; 3]; 12] = [
     [0.0, -1.0, -1.0],
 ];
 
+/// The 2D kernel's gradient by the last permutation's index: `GRAD3[PERM[i] % 12]`, looked up once.
+static PLANE: [[f64; 2]; 256] = {
+    let mut plane = [[0.0; 2]; 256];
+    let mut i = 0;
+    while i < 256 {
+        let [x, y, _] = GRAD3[(PERM[i] % 12) as usize];
+        plane[i] = [x, y];
+        i += 1;
+    }
+    plane
+};
+
 /// The 2D kernel's skew `(sqrt(3) - 1)/2`, unskew `(3 - sqrt(3))/6`, third corner `1 - 2 * unskew` and scale
 /// (`0x141164f78`, `0x141164f70`, `0x141164f88`, `0x141164f90`).
 const S2_F2: f64 = f64::from_bits(0x3FD7_6CF5_D0B0_9954);
@@ -140,21 +152,20 @@ pub(crate) fn simplex2(x: f64, y: f64) -> f64 {
     let x2 = x0 - S2_X2;
     let y2 = y0 - S2_X2;
     let (ii, jj) = (i & 0xFF, j & 0xFF);
-    let corner = |t: f64, gi: i32, x: f64, y: f64| {
+    let corner = |hash: i32, x: f64, y: f64| {
+        let t = (0.5 - x * x) - y * y;
         if t >= 0.0 {
             let t = t * t;
             let t = t * t;
-            let [gx, gy, _] = GRAD3[gi as usize];
+            let [gx, gy] = PLANE[(hash & 0xFF) as usize];
             (gy * y + gx * x) * t
         } else {
             0.0
         }
     };
-    let n0 = corner((0.5 - x0 * x0) - y0 * y0, perm(perm(jj) + ii) % 12, x0, y0);
-    let gi1 = perm(perm(jj + j1) + ii + i1) % 12;
-    let n1 = corner((0.5 - x1 * x1) - y1 * y1, gi1, x1, y1);
-    let gi2 = perm(perm(jj + 1) + 1 + ii) % 12;
-    let n2 = corner((0.5 - x2 * x2) - y2 * y2, gi2, x2, y2);
+    let n0 = corner(perm(jj) + ii, x0, y0);
+    let n1 = corner(perm(jj + j1) + ii + i1, x1, y1);
+    let n2 = corner(perm(jj + 1) + 1 + ii, x2, y2);
     ((n1 + n0) + n2) * S2_SCALE
 }
 

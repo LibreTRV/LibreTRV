@@ -949,10 +949,54 @@ struct NaturalTile {
     weights: Option<Arc<Weights>>,
 }
 
+/// A map column's [`NaturalTile`], shared by who reads it.
+#[derive(Clone)]
+struct Tile(Arc<Mutex<NaturalTile>>);
+
+impl Tile {
+    fn new() -> Self {
+        Self(Arc::new(Mutex::new(NaturalTile {
+            blends: [Packed::default(); 256],
+            sites: None,
+            weights: None,
+        })))
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, NaturalTile> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn get(&self, index: usize) -> Option<Natural> {
+        let packed = self.lock().blends[index];
+        packed.natural()
+    }
+
+    fn put(&self, index: usize, natural: Natural) {
+        if let Some(packed) = Packed::of(natural) {
+            self.lock().blends[index] = packed;
+        }
+    }
+
+    /// The cells near it, `sites` working them out the first time.
+    fn sites(&self, sites: impl FnOnce() -> Sites) -> Sites {
+        *self.lock().sites.get_or_insert_with(sites)
+    }
+
+    /// How the cells near it weigh in it, `weights` working it out the first time.
+    fn weights(&self, weights: impl FnOnce() -> Arc<Weights>) -> Arc<Weights> {
+        if let Some(weights) = &self.lock().weights {
+            return Arc::clone(weights);
+        }
+        let made = weights();
+        self.lock().weights = Some(Arc::clone(&made));
+        made
+    }
+}
+
 /// The blends of the block columns read lately, by map column: the movement reads, the
 /// decorations' placing and the columns made share them.
 #[derive(Clone)]
-struct Naturals(Recent<(i32, i32), Arc<Mutex<NaturalTile>>>);
+struct Naturals(Recent<(i32, i32), Tile>);
 
 impl Naturals {
     fn new() -> Self {
@@ -968,50 +1012,18 @@ impl Naturals {
 
     fn get(&self, x: i32, z: i32) -> Option<Natural> {
         let (origin, index) = Self::spot(x, z);
-        let tile = self.0.get(&origin)?;
-        let packed = tile.lock().unwrap_or_else(PoisonError::into_inner).blends[index];
-        packed.natural()
-    }
-
-    fn put(&self, x: i32, z: i32, natural: Natural) {
-        let Some(packed) = Packed::of(natural) else {
-            return;
-        };
-        let (origin, index) = Self::spot(x, z);
-        self.tile(origin)
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .blends[index] = packed;
+        self.0.get(&origin)?.get(index)
     }
 
     /// The cells near the map column at `origin`, `sites` working them out the first time.
     fn sites(&self, origin: [i32; 2], sites: impl FnOnce() -> Sites) -> Sites {
-        let tile = self.tile((origin[0], origin[1]));
-        let mut tile = tile.lock().unwrap_or_else(PoisonError::into_inner);
-        *tile.sites.get_or_insert_with(sites)
+        self.tile((origin[0], origin[1])).sites(sites)
     }
 
-    /// How the cells near the map column at `origin` weigh in it, `weights` working it out the
-    /// first time.
-    fn weights(&self, origin: [i32; 2], weights: impl FnOnce() -> Arc<Weights>) -> Arc<Weights> {
-        let tile = self.tile((origin[0], origin[1]));
-        let known = || tile.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(weights) = &known().weights {
-            return Arc::clone(weights);
-        }
-        let made = weights();
-        known().weights = Some(Arc::clone(&made));
-        made
-    }
-
-    fn tile(&self, origin: (i32, i32)) -> Arc<Mutex<NaturalTile>> {
+    fn tile(&self, origin: (i32, i32)) -> Tile {
         self.0.get(&origin).unwrap_or_else(|| {
-            let tile = Arc::new(Mutex::new(NaturalTile {
-                blends: [Packed::default(); 256],
-                sites: None,
-                weights: None,
-            }));
-            self.0.put(origin, Arc::clone(&tile));
+            let tile = Tile::new();
+            self.0.put(origin, tile.clone());
             tile
         })
     }
@@ -1085,9 +1097,11 @@ impl<'a> Heights<'a> {
     /// What the blend gives the block column `(x, z)` ([`AdventureGround::natural_at`]).
     fn natural(&mut self, x: i32, z: i32) -> Natural {
         let ground = self.ground;
-        match ground.naturals.get(x, z) {
+        let (origin, index) = Naturals::spot(x, z);
+        let tile = ground.naturals.tile(origin);
+        match tile.get(index) {
             Some(natural) => natural,
-            None => ground.natural_of(self.sites(column_origin(x, z)), x, z),
+            None => ground.natural_of(&tile, self.sites(origin.into()), x, z),
         }
     }
 }
@@ -2207,13 +2221,13 @@ impl AdventureGround {
     /// zone `zone`, and whether a flooding zone weighs in it. A column of an official land's formula
     /// takes the official blend of its cells ([`Weights`]), and the families' as far as a ground
     /// without one reaches into it, all of it on that ground's outline, where the two sides meet.
-    fn blended(&self, sites: &Sites, x: i32, z: i32, zone: Option<usize>) -> Blend {
+    fn blended(&self, tile: &Tile, sites: &Sites, x: i32, z: i32, zone: Option<usize>) -> Blend {
         let formula = |zone: Option<usize>| zone.is_some_and(|zone| self.shapes[zone].formula);
         if !formula(zone) {
             return self.family_blended(sites, x, z, zone);
         }
         let origin = column_origin(x, z);
-        let weights = (self.naturals).weights(origin, || Weights::of(self, sites, origin));
+        let weights = tile.weights(|| Weights::of(self, sites, origin));
         // No formula reads how far inside its land a column lies.
         let field = |zone: Option<usize>| {
             let inner = if formula(zone) {
@@ -2396,20 +2410,21 @@ impl AdventureGround {
 
     /// What the blend gives the block column `(x, z)` ([`Natural`]), kept for the next reads.
     fn natural_at(&self, x: i32, z: i32) -> Natural {
-        if let Some(natural) = self.naturals.get(x, z) {
+        let (origin, index) = Naturals::spot(x, z);
+        let tile = self.naturals.tile(origin);
+        if let Some(natural) = tile.get(index) {
             return natural;
         }
-        let origin = column_origin(x, z);
-        let sites = self.naturals.sites(origin, || self.sites(origin));
-        self.natural_of(&sites, x, z)
+        let sites = tile.sites(|| self.sites(origin.into()));
+        self.natural_of(&tile, &sites, x, z)
     }
 
-    /// [`AdventureGround::natural_at`] worked out, `sites` the cells near its map column, and
-    /// kept: the blend, flattened toward the plateau, then settled by its warped zone's shape
+    /// [`AdventureGround::natural_at`] worked out, `sites` the cells near its map column `tile`, and
+    /// kept there: the blend, flattened toward the plateau, then settled by its warped zone's shape
     /// ([`Shape::settle`]).
-    fn natural_of(&self, sites: &Sites, x: i32, z: i32) -> Natural {
+    fn natural_of(&self, tile: &Tile, sites: &Sites, x: i32, z: i32) -> Natural {
         let zone = self.ground_anew(x, z);
-        let blend = self.blended(sites, x, z, zone);
+        let blend = self.blended(tile, sites, x, z, zone);
         let natural = if self.legacy_of(zone).is_some() {
             Natural {
                 zone,
@@ -2447,7 +2462,7 @@ impl AdventureGround {
                 extra: settled.extra,
             }
         };
-        self.naturals.put(x, z, natural);
+        tile.put(Naturals::spot(x, z).1, natural);
         natural
     }
 
