@@ -283,3 +283,32 @@ fn level_up_unlocks_ability() {
     }
     panic!("no kill within ten abilities");
 }
+
+/// What a level up changes about a player is built once for everybody who sees it: in a crowd of 64
+/// it took a whole tick. Its own client is told another way.
+#[test]
+fn level_up_is_built_once_for_the_others() {
+    let mut f = Fixture::new();
+    for (session, name) in [(1, "Alice"), (2, "Bob"), (3, "Carol")] {
+        let account = f.account(name);
+        f.join(session, account, 40 + session);
+    }
+    let knight = f.host.player_profile(&mut f.store, SessionId(1)).unwrap();
+    let class = ClassId(u32::try_from(knight.active_class).unwrap());
+    let event = WorldEvent::ExperienceGained {
+        player: EntityId(41),
+        class,
+        amount: 20,
+        progress: Progress::stored(4, 0, 0),
+        levels: 1,
+        kills: 1,
+    };
+    let (looks, mut last) = (encode::Looks::new(), None);
+    let mut told = |session| {
+        let frames = (f.host).encode_shared(&event, SessionId(session), &looks, None, &mut last);
+        frames.map(|frames| Arc::clone(&frames[0].0))
+    };
+    assert!(told(1).is_none());
+    let (bob, carol) = (told(2).unwrap(), told(3).unwrap());
+    assert!(Arc::ptr_eq(&bob, &carol));
+}

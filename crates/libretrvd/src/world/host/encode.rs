@@ -412,9 +412,9 @@ impl WorldHost {
     }
 
     /// [`WorldHost::encode`] of the next of the events a route sends. The players of a world are told
-    /// of a mob's move, an effect's change or a block's one after the other, the same to each but an
-    /// effect's holder, so it is made for the first of them and kept in `last` for the others. `None` for an
-    /// event that is each player's own.
+    /// of a mob's move, an effect's change, a level up or a block's change one after the other, the same to
+    /// each but the player it happens to, so it is made for the first of them and kept in `last` for the
+    /// others. `None` for an event that is each player's own.
     pub(super) fn encode_shared<'l>(
         &self,
         event: &WorldEvent,
@@ -429,6 +429,8 @@ impl WorldHost {
             | WorldEvent::EffectMarked { holder, .. }
             | WorldEvent::EffectRemoved { holder, .. }
             | WorldEvent::EffectStatsChanged { player: holder, .. } => Some(*holder),
+            // Building what a level up changes about the player takes most of a millisecond.
+            WorldEvent::ExperienceGained { player, .. } => Some(*player),
             WorldEvent::MobMoved { .. }
             | WorldEvent::MobSteered { .. }
             | WorldEvent::MobPosition { .. }
