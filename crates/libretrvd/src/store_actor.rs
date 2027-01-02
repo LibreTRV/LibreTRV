@@ -335,7 +335,10 @@ fn run(mut core: Core, rx: &mpsc::Receiver<Msg>, watch: &Watch) {
     let started = watch.started;
     let mut metrics = StoreMetrics::default();
     let mut next_flush = started + FLUSH_TICK;
-    let mut next_think = started + THINK_PERIOD;
+    let mut thinks = Thinks {
+        next: started + THINK_PERIOD,
+        jobs_until: started,
+    };
     let mut next_copy = started + COPY_PERIOD;
     // The last job's label, which a slow think's sample names.
     let mut last_job = "-";
@@ -346,7 +349,7 @@ fn run(mut core: Core, rx: &mpsc::Receiver<Msg>, watch: &Watch) {
         let rest = rest_of(&core, thought, now);
         let resting = rest != Rest::Busy;
         let unsaved = core.world.as_ref().is_some_and(WorldHost::unsaved);
-        let think_at = due_think(rest, next_think);
+        let think_at = due_think(rest, thinks.next);
         let flush_at = (!resting || unsaved).then_some(next_flush);
         let deadline = think_at.into_iter().chain(flush_at).min();
         if resting {
@@ -395,7 +398,7 @@ fn run(mut core: Core, rx: &mpsc::Receiver<Msg>, watch: &Watch) {
             )
         {
             think(&mut core, &mut metrics, (began, None), last_job);
-            next_think = began + THINK_PERIOD;
+            thinks.done(began, Instant::now());
         }
         let item = match received {
             Ok(Msg::Job(label, job, _) | Msg::Relay(label, job)) => {
@@ -474,14 +477,15 @@ fn run(mut core: Core, rx: &mpsc::Receiver<Msg>, watch: &Watch) {
             next_flush = now + FLUSH_TICK;
         }
         // Due at every tick, or for a resting host when what it holds comes due.
-        if let Some(due) = due_think(rest_of(&core, thought, now), next_think)
+        if let Some(due) = due_think(rest_of(&core, thought, now), thinks.next)
             && now >= due
+            && thinks.may_come(now, watch.waiting.load(Ordering::Relaxed))
         {
             if core.world.is_some() {
                 think(&mut core, &mut metrics, (now, Some(due)), last_job);
                 thought = true;
             }
-            next_think = now + THINK_PERIOD;
+            thinks.done(now, Instant::now());
         }
     }
     if let Some(world) = core.world.as_mut() {
@@ -490,6 +494,29 @@ fn run(mut core: Core, rx: &mpsc::Receiver<Msg>, watch: &Watch) {
         world.merge_telemetry();
     }
     drop(core);
+}
+
+/// When the host thinks, and how long what waits comes first.
+struct Thinks {
+    next: Instant,
+    jobs_until: Instant,
+}
+
+impl Thinks {
+    /// One began at `began` and is over at `now`. After one that took longer than a tick, jobs come
+    /// first for as long as it took. Otherwise the next would be due already, and a world that can't
+    /// keep up would do a single job between two thinks: it would hear no player's move, no admin
+    /// who wants to help it, and no stop.
+    fn done(&mut self, began: Instant, now: Instant) {
+        let took = now.saturating_duration_since(began);
+        self.next = began + THINK_PERIOD;
+        self.jobs_until = if took > THINK_PERIOD { now + took } else { now };
+    }
+
+    /// Whether one that is due may come at `now`, with so many jobs `waiting`.
+    fn may_come(&self, now: Instant, waiting: u64) -> bool {
+        waiting == 0 || now >= self.jobs_until
+    }
 }
 
 /// Sends what the players are still to be told of the moves held ([`WorldHost::send_relays`]).
@@ -577,6 +604,42 @@ fn nanos(time: Duration) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A world whose thinks take twenty ticks each, as one that has far too much in it, still does
+    /// all that is asked of it within two of them. One that keeps up thinks at every tick.
+    #[test]
+    fn a_world_that_cannot_keep_up_still_does_its_jobs() {
+        let turns = |think: Duration| {
+            let (began, job) = (Instant::now(), Duration::from_micros(50));
+            let (mut now, mut thought) = (began, 0);
+            let mut thinks = Thinks {
+                next: began,
+                jobs_until: began,
+            };
+            // Sixty-four players' moves, and everything else.
+            let arrived = |now: Instant| (now - began).as_millis() as u64 * 2;
+            let (mut done, mut most) = (0, 0);
+            while now < began + Duration::from_secs(60) {
+                if arrived(now) > done {
+                    (now, done) = (now + job, done + 1);
+                } else {
+                    now = now.max(thinks.next);
+                }
+                most = most.max(arrived(now) - done);
+                if now >= thinks.next && thinks.may_come(now, arrived(now) - done) {
+                    let at = now;
+                    (now, thought) = (now + think, thought + 1);
+                    thinks.done(at, now);
+                }
+            }
+            (most, thought)
+        };
+        let (waited, thought) = turns(THINK_PERIOD * 20);
+        assert!(waited <= 2 * 2 * 800, "{waited} waited");
+        assert!(thought >= 30, "{thought} thinks");
+        let (waited, thought) = turns(THINK_PERIOD / 4);
+        assert!(waited <= 2 * 50 && thought > 1_400, "{waited}, {thought}");
+    }
 
     #[tokio::test]
     async fn shutdown_drains_ordered_jobs() {
