@@ -193,9 +193,15 @@ fn parse(texts: &BTreeMap<&'static str, String>, running: &Data) -> Result<Data,
     Ok(data)
 }
 
-/// `content` with `data`, and the mob kinds built from it.
-fn with_data(content: &WorldContent, data: Data) -> WorldContent {
+/// `content` with `data`, and what is built from it: the mob kinds and how long a vial waits.
+fn with_data(content: &WorldContent, data: Data) -> Result<WorldContent, String> {
     let mut next = content.clone();
+    let waits = &data.tuning().flask.auto_cooldowns;
+    if *waits != content.data.tuning().flask.auto_cooldowns {
+        let mut set = |waits| libretrv_world::flask::auto_cooldowns(&mut next.prefabs, waits);
+        let own = set(&content.own_waits).and_then(|_| set(waits));
+        next.own_waits = own.map_err(|error| error.to_string())?;
+    }
     next.mob_kinds = libretrv_world::mobs::MobKind::all(
         &data,
         &next.prefabs,
@@ -205,7 +211,7 @@ fn with_data(content: &WorldContent, data: Data) -> WorldContent {
         &next.shots,
     );
     next.data = Arc::new(data);
-    next
+    Ok(next)
 }
 
 /// `content` with the data of `dir` at start, and the texts it was read from.
@@ -219,7 +225,7 @@ pub(crate) fn data_at_start(
         return Ok((content, texts));
     }
     let data = parse(&texts, &content.data)?;
-    Ok((Arc::new(with_data(&content, data)), texts))
+    Ok((Arc::new(with_data(&content, data)?), texts))
 }
 
 /// Every host: the store thread's, and each world thread's while worlds have threads.
@@ -390,7 +396,7 @@ pub(crate) async fn reload(shared: &Shared) -> Result<ReloadReport, String> {
     } else {
         let running = shared.world_content.get();
         let data = parse(&texts, &running.data)?;
-        Some(Arc::new(with_data(&running, data)))
+        Some(Arc::new(with_data(&running, data)?))
     };
     let install = config
         .as_ref()
@@ -575,5 +581,36 @@ mod tests {
         copy_key(&mut applied, &new, "a.y");
         copy_key(&mut applied, &new, "b.z");
         assert_eq!(changed_keys(&applied, &new), ["c.w"]);
+    }
+    /// A vial's wait sits in its effect, which the files reach all the same, at the start and at each
+    /// reload.
+    #[test]
+    fn files_read_again_change_how_long_a_vial_waits() {
+        const VIAL: &str = "abilities/equipment/flask_auto_use_effect";
+        let Some(root) = std::env::var_os("TRV_INSTALL").map(PathBuf::from) else {
+            return;
+        };
+        let content = crate::world::tables::from_install(&root).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let waits = |content: &WorldContent| content.prefabs.get(VIAL).unwrap().apply_cooldown;
+        let own = "auto_use_effect: 60";
+        let write = |wait: u32| {
+            let tuning = Data::builtin_text("tuning.yaml").unwrap();
+            assert!(tuning.contains(own));
+            let tuning = tuning.replacen(own, &format!("auto_use_effect: {wait}"), 1);
+            std::fs::write(dir.path().join("tuning.yaml"), tuning).unwrap();
+        };
+        assert_eq!(waits(&content), 60.0);
+        write(30);
+        let (started, _) = data_at_start(content, Some(dir.path())).unwrap();
+        assert_eq!(waits(&started), 30.0);
+        write(40);
+        let again = |running: &WorldContent, dir: Option<&Path>| {
+            let data = parse(&read_texts(dir).unwrap(), &running.data).unwrap();
+            with_data(running, data).unwrap()
+        };
+        let changed = again(&started, Some(dir.path()));
+        assert_eq!(waits(&changed), 40.0);
+        assert_eq!(waits(&again(&changed, None)), 60.0);
     }
 }

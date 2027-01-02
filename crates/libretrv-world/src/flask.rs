@@ -50,11 +50,12 @@ pub fn shown(pool: f32, capacity: i64) -> i64 {
 
 /// Has each 0x234 `rows` names, by which a vial drinks by itself, wait its row's seconds after
 /// each drink, `data/tuning.yaml`'s `flask.auto_cooldowns`. The wait is the effect's own, so a
-/// drink by Q neither starts it nor waits for it.
+/// drink by Q neither starts it nor waits for it. Gives what each had before.
 pub fn auto_cooldowns(
     prefabs: &mut Prefabs,
     rows: &BTreeMap<String, f32>,
-) -> Result<(), WorldError> {
+) -> Result<BTreeMap<String, f32>, WorldError> {
+    let mut before = BTreeMap::new();
     for (path, &seconds) in rows {
         let drinks = prefabs.get_mut(path).filter(|found| {
             let detail = found.effect.as_ref().map(|effect| &effect.detail);
@@ -65,10 +66,11 @@ pub fn auto_cooldowns(
                 "data/tuning.yaml's flask.auto_cooldowns names {path}, which uses no slot"
             )));
         };
-        let official = std::mem::replace(&mut effect.apply_cooldown, seconds);
-        info!(effect = %path, seconds, official, "a vial's automatic drinks wait");
+        let own = std::mem::replace(&mut effect.apply_cooldown, seconds);
+        info!(effect = %path, seconds, before = own, "a vial's automatic drinks wait");
+        before.insert(path.clone(), own);
     }
-    Ok(())
+    Ok(before)
 }
 
 impl Sim {

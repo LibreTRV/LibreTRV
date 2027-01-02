@@ -184,6 +184,9 @@ pub struct WorldContent {
     /// What the loot items' and the dungeon chests' tags hold ([`LootTags`]): the built-in file's
     /// unless given.
     pub loot_tags: LootTags,
+    /// How long the vials of data/tuning.yaml's `flask.auto_cooldowns` wait by the install, by the
+    /// paths of their effects, whose own waits are the data's.
+    pub own_waits: BTreeMap<String, f32>,
     /// The fuel definitions ([`FuelDefs`], [`crate::fuel`]); empty unless read or given, when no
     /// pool changes.
     pub fuels: FuelDefs,
@@ -305,6 +308,7 @@ impl WorldContent {
             lootboxes: LootboxBook::default(),
             shown: Shown::default(),
             loot_tags: LootTags::builtin().clone(),
+            own_waits: BTreeMap::new(),
             fuels: FuelDefs::default(),
             plants: Plants::default(),
             fishing: FishingBook::default(),
@@ -695,7 +699,8 @@ impl WorldContent {
         let (mut abilities, mut prefabs) = AbilityUses::load(install, &catalog, roots)?;
         forms.apply(&mut abilities, &mut prefabs);
         forms.hide_banners(install, &mut prefabs);
-        crate::flask::auto_cooldowns(&mut prefabs, &data.tuning().flask.auto_cooldowns)?;
+        let waits = &data.tuning().flask.auto_cooldowns;
+        let own_waits = crate::flask::auto_cooldowns(&mut prefabs, waits)?;
         // The boss modifications' auras, which no file holds.
         for aura in data
             .mob_tiers()
@@ -881,6 +886,7 @@ impl WorldContent {
             lootboxes,
             shown,
             loot_tags: LootTags::builtin().clone(),
+            own_waits,
             fuels: FuelDefs::load(install)?,
             plants,
             fishing,
